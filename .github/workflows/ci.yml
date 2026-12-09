@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run lint:shell
+      - run: npm test
+      # Lookups come from example/cdk.context.json, so this needs no AWS access.
+      - run: npm run synth
+
+  wayfinder-compatibility:
+    runs-on: ubuntu-latest
+    env:
+      # wayfinder's infra before it moved onto nuwa: the templates nuwa must reproduce exactly.
+      WAYFINDER_REFERENCE_COMMIT: 2b6d44569e1a46c97305d0c6cdcb6cfb24ec0baa
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: gregunderwood/wayfinder
+          ref: ${{ env.WAYFINDER_REFERENCE_COMMIT }}
+          path: wayfinder
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: scripts/compare-with-wayfinder.sh wayfinder "$WAYFINDER_REFERENCE_COMMIT"
+
+  host-scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: npm run test:host
