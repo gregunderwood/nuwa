@@ -81,6 +81,9 @@ GitHub repository with a Dockerfile per image, Node 22, and the
    npx cdk deploy --all
    ```
 
+   The monthly budget counts the whole account's spend, not just this app's. With two apps in one
+   account, each budget measures both, so set each app's limit with the other in mind.
+
 5. **Point the domain at the zone:** set the `NameServers` output of `<App>Foundation` as the
    domain's custom nameservers at the registrar.
 
@@ -123,7 +126,7 @@ GitHub repository with a Dockerfile per image, Node 22, and the
 | `github.subject`, `github.environment`            | required                               | The only OIDC subject the deploy role trusts: `<subject>:environment:<environment>`                                                              |
 | `github.oidcProvider`                             | required                               | `{ createInFoundation: true }` or `{ existingProviderArn }`; see [below](#the-github-oidc-provider)                                              |
 | `secretParameters`                                | required                               | The full SSM parameter names the host may read, and nothing else                                                                                 |
-| `monthlyBudgetUsd`                                | required                               | A cost budget that alerts at 80% of actual and 100% of forecast spend                                                                            |
+| `monthlyBudgetUsd`                                | required                               | A cost budget for the **whole account**, with no per-app filter, that alerts at 80% of actual and 100% of forecast spend                         |
 | `compose`                                         | required                               | The Docker Compose plugin release and the SHA-256 of its `docker-compose-linux-aarch64` asset                                                    |
 | `uptimeRegion`                                    | `us-east-1`                            | Route 53 publishes health check metrics only there                                                                                               |
 | `hostTag`                                         | `<app>:role` = `web`                   | How the deploy role and the host find the instance, so it can be replaced                                                                        |
@@ -151,7 +154,7 @@ environment wins over the file, which is how CI points a script at a scratch dir
 | `IMAGES`                                                              | required to deploy                                       | `service=Dockerfile` pairs; compose reads each image as `<SERVICE>_IMAGE`               |
 | `BACKUP_BUCKET`, `ALERTS_TOPIC_ARN`                                   | required with a database                                 | Where backups go, and where a failed nightly backup is reported                         |
 | `SECRETS`, `SECRET_PARAMETER_PATH`                                    | none, `/<app>/production`                                | `VARIABLE=parameter-name` pairs, read from SSM into the host's root-only `.env`         |
-| `MIGRATION_SERVICE`, `MIGRATE_COMMAND`, `REVERT_MIGRATION_COMMAND`    | none                                                     | Run in the new image; without a migration service there is no migration step            |
+| `MIGRATION_SERVICE`, `MIGRATE_COMMAND`, `REVERT_MIGRATION_COMMAND`    | none                                                     | Run in the new image; set all three or none, since a rollback needs the revert command  |
 | `MIGRATIONS_TABLE`, `MIGRATION_NAME_COLUMN`, `MIGRATION_ORDER_COLUMN` | `migrations`, `name`, `id`                               | How a rollback counts and names the migrations a release applied                        |
 | `DATABASE_SERVICE`, `DATABASE_USER`, `DATABASE_NAME`                  | `postgres`, `<app>`, `<app>`                             | The Postgres service; an empty `DATABASE_SERVICE` turns off backups and migrations      |
 | `APP_DIRECTORY`, `DATA_DIRECTORY`, `HOST_TAG_KEY`, `HOST_TAG_VALUE`   | as in the CDK config                                     | Must match it                                                                           |
@@ -160,6 +163,7 @@ environment wins over the file, which is how CI points a script at a scratch dir
 | `BACKUP_SCHEDULE`                                                     | `*-*-* 10:30:00 UTC`                                     | The `OnCalendar` of `<app>-backup.timer`                                                |
 | `HEALTHY_TIMEOUT_SECONDS`                                             | `180`                                                    | How long a release may take to become healthy                                           |
 | `AFTER_RELEASE_COMMAND`                                               | `caddy reload`                                           | Run after a healthy release; a reload keeps the old Caddyfile if the new one is invalid |
+| `HOST_CONFIG_DIRECTORY`, `SYSTEMD_DIRECTORY`                          | `/etc/<app>`, `/etc/systemd/system`                      | Where the host keeps `backup.env` and the rendered backup units                         |
 
 ### The deploy workflow
 
@@ -195,7 +199,9 @@ the domain to the host's IP.
 - **App-specific host setup** goes in `createNuwaStacks(app, config, { additionalUserDataCommands })`
   or `buildHostUserData({ additionalCommands })`. The commands run last on first boot, once Docker
   is up and the data volume is mounted; the tempestas hub installs Tailscale here. Changing them
-  replaces the host.
+  replaces the host. They run with tracing off (`set +x`) while the rest of the boot script traces
+  every line to the boot log and the EC2 console output. Read any secret they need from SSM at boot,
+  never inline, since inline values land in the CloudFormation template.
 - **More resources** hang off the stacks' public members: `foundation.zone`,
   `foundation.repositories`, `foundation.deployRole`, `foundation.alerts`, `host.instance`,
   `host.securityGroup`, `host.vpc` and `uptime.uptimeAlerts`.
