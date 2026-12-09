@@ -11,6 +11,7 @@ export interface NuwaAppConfig {
   readonly services: readonly NuwaServiceConfig[];
   readonly github: NuwaGitHubConfig;
   readonly secretParameters: readonly string[];
+  // Counts the whole account's spend: AWS Budgets has no per-app filter here, so apps sharing an account share it.
   readonly monthlyBudgetUsd: number;
   // Amazon Linux does not package the Compose plugin, so the release binary is downloaded and verified.
   readonly compose: NuwaComposeRelease;

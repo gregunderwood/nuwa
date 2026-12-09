@@ -8,7 +8,7 @@ export interface HostUserDataOptions {
   readonly dataDirectory: string;
   readonly dataFilesystemLabel: string;
   readonly compose: { readonly version: string; readonly sha256: string };
-  // Run last, once Docker is up and the data volume is mounted.
+  // Run last, once Docker is up and the data volume is mounted, with tracing off. Read secrets from SSM here, never inline.
   readonly additionalCommands?: readonly string[];
 }
 
@@ -23,8 +23,14 @@ export function buildHostUserData(options: HostUserDataOptions): string[] {
     ...addSwapFile(),
     `mkdir -p ${options.appDirectory}`,
     ...attachAndMountDataVolume(options),
-    ...(options.additionalCommands ?? []),
+    ...runUntraced(options.additionalCommands ?? []),
   ];
+}
+
+// Tracing would copy any secret these commands read into the boot log and the EC2 console output.
+function runUntraced(commands: readonly string[]): string[] {
+  if (commands.length === 0) return [];
+  return ['set +x', ...commands, 'set -x'];
 }
 
 function installDocker(): string[] {

@@ -328,6 +328,15 @@ describe('NuwaHostStack', () => {
     );
   });
 
+  it('turns tracing off around app-specific setup, so a secret it reads stays out of the boot log', () => {
+    const { host: extendedHost } = synthesizeTemplates(EXAMPLE_CONFIG, {
+      additionalUserDataCommands: ['read-a-secret'],
+    });
+    const userData = userDataOf(extendedHost);
+    expect(userData).toMatch(/set \+x\\nread-a-secret\\nset -x/);
+    expect(userDataOf(host)).not.toContain('set +x');
+  });
+
   it('recovers on a system check failure and reboots on an instance check failure', () => {
     const alarmActionsFor = (metricName: string): string => {
       const [alarm] = Object.values(

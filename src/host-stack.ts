@@ -29,7 +29,7 @@ export interface NuwaHostStackProps extends StackProps {
   readonly elasticIpAllocationId: string;
   readonly alerts: sns.ITopic;
   readonly dataVolume: ec2.IVolume;
-  // App-specific setup, run at the end of first boot. Changing it replaces the host.
+  // App-specific setup, run untraced at the end of first boot. Changing it replaces the host.
   readonly additionalUserDataCommands?: readonly string[];
 }
 
