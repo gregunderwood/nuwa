@@ -73,12 +73,12 @@ write_env() {
 }
 
 install_backups() {
-  mkdir -p "/etc/$APP_NAME"
+  mkdir -p "$HOST_CONFIG_DIRECTORY"
   (umask 077 && printf 'BACKUP_BUCKET=%s\nAWS_REGION=%s\nALERTS_TOPIC_ARN=%s\n' \
-    "$BACKUP_BUCKET" "$AWS_REGION" "$ALERTS_TOPIC_ARN" >"/etc/$APP_NAME/backup.env")
+    "$BACKUP_BUCKET" "$AWS_REGION" "$ALERTS_TOPIC_ARN" >"$HOST_CONFIG_DIRECTORY/backup.env")
   local unit_template
   for unit_template in "$host_directory"/systemd/*; do
-    render_unit "$unit_template" >"/etc/systemd/system/$APP_NAME-$(basename "$unit_template")"
+    render_unit "$unit_template" >"$SYSTEMD_DIRECTORY/$APP_NAME-$(basename "$unit_template")"
   done
   systemctl daemon-reload
   systemctl enable --now "$APP_NAME-backup.timer"
@@ -87,6 +87,7 @@ install_backups() {
 render_unit() {
   sed -e "s|@APP_NAME@|$APP_NAME|g" \
     -e "s|@APP_DIRECTORY@|$APP_DIRECTORY|g" \
+    -e "s|@HOST_CONFIG_DIRECTORY@|$HOST_CONFIG_DIRECTORY|g" \
     -e "s|@BACKUP_SCHEDULE@|$BACKUP_SCHEDULE|g" "$1"
 }
 

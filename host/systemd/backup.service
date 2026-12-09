@@ -4,5 +4,5 @@ OnFailure=@APP_NAME@-backup-failed.service
 
 [Service]
 Type=oneshot
-EnvironmentFile=/etc/@APP_NAME@/backup.env
+EnvironmentFile=@HOST_CONFIG_DIRECTORY@/backup.env
 ExecStart=@APP_DIRECTORY@/host/backup-database.sh
