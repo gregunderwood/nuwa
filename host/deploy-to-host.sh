@@ -73,16 +73,22 @@ SCRIPT
 
 # The built-in waiter gives up after 100 s; a cold image pull takes longer.
 wait_for_command() {
-  local instance=$1 command_id=$2 status
-  for _ in $(seq 1 "$command_poll_attempts"); do
+  local instance=$1 command_id=$2 status poll_attempt=0
+  while [ "$poll_attempt" -lt "$command_poll_attempts" ]; do
+    poll_attempt=$((poll_attempt + 1))
     status=$(aws ssm get-command-invocation --command-id "$command_id" \
       --instance-id "$instance" --query Status --output text 2>/dev/null || echo Pending)
-    case "$status" in
-      Pending | InProgress | Delayed) sleep "$command_poll_interval_seconds" ;;
-      *) break ;;
-    esac
+    is_still_running "$status" || break
+    sleep "$command_poll_interval_seconds"
   done
   echo "$status"
+}
+
+is_still_running() {
+  case "$1" in
+    Pending | InProgress | Delayed) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 share_public_ip() {

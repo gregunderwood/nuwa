@@ -41,6 +41,7 @@ BACKUP_BUCKET=sample-backups-111111111111
 ALERTS_TOPIC_ARN=arn:aws:sns:ca-central-1:111111111111:sample-alerts
 MIGRATION_SERVICE=api
 MIGRATE_COMMAND="node main.js migrate:run"
+REVERT_MIGRATION_COMMAND="node main.js migrate:revert"
 CONFIG
 }
 
