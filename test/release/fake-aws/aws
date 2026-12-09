@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Stands in for S3: `aws s3 cp` copies between local files and $FAKE_S3.
+set -euo pipefail
+[ "$1 $2" = 's3 cp' ] || { echo "fake aws: unsupported: $*" >&2; exit 1; }
+to_local_path() {
+  if [[ $1 == s3://* ]]; then echo "$FAKE_S3/${1#s3://}"; else echo "$1"; fi
+}
+source_path=$(to_local_path "$3")
+destination_path=$(to_local_path "$4")
+mkdir -p "$(dirname "$destination_path")"
+cp "$source_path" "$destination_path"

@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Stands in for EC2 and SSM: finds one host, records the command sent to it, and reports success.
+set -euo pipefail
+case "$1 $2" in
+  'ec2 describe-instances') echo "$*" >"$FAKE_AWS_DIR/describe-instances.args" && printf 'i-0123456789abcdef0\t203.0.113.10\n' ;;
+  'ssm send-command')
+    while [ $# -gt 0 ]; do
+      [ "$1" = --parameters ] && printf '%s' "$2" >"$FAKE_AWS_DIR/parameters.json"
+      shift
+    done
+    echo fake-command-id
+    ;;
+  'ssm get-command-invocation') echo Success ;;
+  *) echo "fake aws: unsupported: $*" >&2 && exit 1 ;;
+esac
