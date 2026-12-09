@@ -203,8 +203,12 @@ the domain to the host's IP.
   every line to the boot log and the EC2 console output. Read any secret they need from SSM at boot,
   never inline, since inline values land in the CloudFormation template.
 - **More resources** hang off the stacks' public members: `foundation.zone`,
-  `foundation.repositories`, `foundation.deployRole`, `foundation.alerts`, `host.instance`,
-  `host.securityGroup`, `host.vpc` and `uptime.uptimeAlerts`.
+  `foundation.elasticIp`, `foundation.repositories`, `foundation.deployRole`, `foundation.alerts`,
+  `host.instance`, `host.securityGroup`, `host.vpc` and `uptime.uptimeAlerts`. For example, a
+  wildcard record for per-name certificates is
+  `new route53.ARecord(foundation, 'Wildcard', { zone: foundation.zone, recordName: '*', target: route53.RecordTarget.fromIpAddresses(foundation.elasticIp.attrPublicIp) })`.
+- **A secret read at boot** must be listed in `secretParameters`, because the host role may read
+  those parameters and no others.
 - **Smoke checks** are the app's own script, and **after-release steps** are
   `AFTER_RELEASE_COMMAND`.
 
