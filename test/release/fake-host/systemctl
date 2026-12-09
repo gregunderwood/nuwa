@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Records what would be enabled instead of touching the machine's systemd.
+echo "$*" >>"$FAKE_SYSTEMCTL_LOG"

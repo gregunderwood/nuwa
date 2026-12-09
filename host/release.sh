@@ -61,7 +61,8 @@ revert_migrations_since() {
   migrations_to_revert=$((applied_migrations - $1))
   [ "$migrations_to_revert" -gt 0 ] || return 0
   reverted_migrations=$(newest_migrations "$migrations_to_revert") || reverted_migrations='names unavailable'
-  for _ in $(seq 1 "$migrations_to_revert"); do
+  for revert_number in $(seq 1 "$migrations_to_revert"); do
+    echo "Reverting migration $revert_number of $migrations_to_revert"
     if ! run_in_new_release "$REVERT_MIGRATION_COMMAND"; then
       echo "ROLLBACK INCOMPLETE: a revert failed with $((migrations_to_revert - reverted_count)) of" \
         "[${reverted_migrations//$'\n'/, }] still applied. The restore point is the backup labelled $backup_label."

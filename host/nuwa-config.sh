@@ -11,6 +11,7 @@ NUWA_CONFIG_KEYS=(
   MIGRATION_SERVICE MIGRATE_COMMAND REVERT_MIGRATION_COMMAND
   MIGRATIONS_TABLE MIGRATION_NAME_COLUMN MIGRATION_ORDER_COLUMN
   HEALTHY_TIMEOUT_SECONDS AFTER_RELEASE_COMMAND
+  HOST_CONFIG_DIRECTORY SYSTEMD_DIRECTORY
 )
 
 # A variable already set in the environment wins over the file, so CI can point a script elsewhere.
@@ -24,6 +25,7 @@ load_nuwa_config() {
     printf -v "$key" '%s' "$(without_surrounding_quotes "$value")"
   done <"$config_file"
   fill_in_defaults
+  assert_migrations_can_be_reverted
 }
 
 without_surrounding_quotes() {
@@ -57,6 +59,20 @@ fill_in_defaults() {
   MIGRATION_ORDER_COLUMN=${MIGRATION_ORDER_COLUMN:-id}
   HEALTHY_TIMEOUT_SECONDS=${HEALTHY_TIMEOUT_SECONDS:-180}
   AFTER_RELEASE_COMMAND=${AFTER_RELEASE_COMMAND-docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile}
+  HOST_CONFIG_DIRECTORY=${HOST_CONFIG_DIRECTORY:-/etc/$APP_NAME}
+  SYSTEMD_DIRECTORY=${SYSTEMD_DIRECTORY:-/etc/systemd/system}
+}
+
+# A rollback runs the revert command in the migration service; without one, Compose would start the service's server and hang.
+assert_migrations_can_be_reverted() {
+  local key missing_keys=()
+  [ -n "${MIGRATION_SERVICE:-}${MIGRATE_COMMAND:-}${REVERT_MIGRATION_COMMAND:-}" ] || return 0
+  for key in MIGRATION_SERVICE MIGRATE_COMMAND REVERT_MIGRATION_COMMAND; do
+    [ -n "${!key:-}" ] || missing_keys+=("$key")
+  done
+  [ ${#missing_keys[@]} -eq 0 ] && return 0
+  echo "Migrations need MIGRATION_SERVICE, MIGRATE_COMMAND and REVERT_MIGRATION_COMMAND together; missing ${missing_keys[*]}." >&2
+  return 1
 }
 
 print_nuwa_config() {
