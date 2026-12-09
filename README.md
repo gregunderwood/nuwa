@@ -10,7 +10,7 @@ app into the world on its own small AWS host, and repairs it when a release brea
 ## What it gives an app
 
 - **CDK constructs**, configured by one config: an optional account stack (the GitHub OIDC
-  provider, or a reference to one that already exists), a foundation (DNS zone, Elastic IP, ECR, a
+  provider), a foundation (DNS zone, Elastic IP, ECR, a
   retained data volume, backups, the deploy role, alerts, a budget), a Graviton host reached by SSM
   with no SSH, and an uptime check.
 - **Host scripts:** a release that backs up, migrates, waits for health and rolls back on failure,
@@ -18,8 +18,8 @@ app into the world on its own small AWS host, and repairs it when a release brea
 - **A reusable GitHub workflow** that builds arm64 images, pushes them to ECR and deploys over SSM,
   then runs the app's own smoke checks.
 
-Every app gets its own host, data and backups. Apps may share an AWS account, and then share its
-GitHub OIDC provider; nothing else.
+Every app gets its own host, data and backups. Apps may share an AWS account, and then also share
+its GitHub OIDC provider, its CDK bootstrap and its account quotas, such as Elastic IPs.
 
 ## What it does not do
 
