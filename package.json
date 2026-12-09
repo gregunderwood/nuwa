@@ -20,7 +20,7 @@
     "prepare": "npm run build",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "eslint . && prettier --check .",
-    "lint:shell": "shellcheck -x host/*.sh scripts/*.sh test/*/*.sh test/*/fake-aws/aws test/release/migrate.sh templates/deploy/*.sh",
+    "lint:shell": "shellcheck -x host/*.sh scripts/*.sh test/*/*.sh test/*/fake-aws/aws test/release/fake-host/* test/release/migrate.sh templates/deploy/*.sh",
     "test": "vitest run",
     "test:host": "test/release/run-release-tests.sh && test/deploy/run-deploy-test.sh",
     "synth": "cd example && cdk synth --strict --quiet --no-lookups",
