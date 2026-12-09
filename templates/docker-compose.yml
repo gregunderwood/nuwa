@@ -1,0 +1,110 @@
+# Docker never rotates container logs by default, and the root disk is 20 GB.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: '3'
+
+x-hardened: &hardened
+  restart: unless-stopped
+  logging: *logging
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+
+services:
+  web:
+    <<: *hardened
+    image: ${WEB_IMAGE:?set WEB_IMAGE to the image to run}
+    # Node as PID 1 ignores SIGTERM.
+    init: true
+    expose:
+      - '4000'
+    mem_limit: 512m
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://localhost:4000/').then((response) => process.exit(response.ok ? 0 : 1), () => process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  api:
+    <<: *hardened
+    image: ${API_IMAGE:?set API_IMAGE to the image to run}
+    init: true
+    expose:
+      - '3000'
+    environment:
+      DATABASE_HOST: postgres
+      DATABASE_USER: myapp
+      DATABASE_NAME: myapp
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD:?set DATABASE_PASSWORD}
+      SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET}
+    mem_limit: 384m
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://localhost:3000/api/health').then((response) => process.exit(response.ok ? 0 : 1), () => process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:18.6-alpine
+    restart: unless-stopped
+    logging: *logging
+    expose:
+      - '5432'
+    environment:
+      POSTGRES_USER: myapp
+      POSTGRES_DB: myapp
+      POSTGRES_PASSWORD: ${DATABASE_PASSWORD:?set DATABASE_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    mem_limit: 512m
+    healthcheck:
+      test: ['CMD', 'pg_isready', '-U', 'myapp', '-d', 'myapp']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  caddy:
+    image: caddy:2.11.7-alpine
+    restart: unless-stopped
+    logging: *logging
+    ports:
+      - '80:80'
+      - '443:443'
+      - '443:443/udp'
+    environment:
+      SITE_DOMAIN: ${SITE_DOMAIN:?set SITE_DOMAIN}
+    volumes:
+      # The directory, not the file: a file mount stays on the old copy when a deploy replaces it.
+      - ./caddy:/etc/caddy:ro
+      # Holds the certificates; Let's Encrypt rate-limits re-issuing them.
+      - caddy_data:/data
+      - caddy_config:/config
+    # Not on the API: an API failure must not take the public site down.
+    depends_on:
+      web:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  caddy_data:
+  caddy_config:
