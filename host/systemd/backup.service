@@ -1,0 +1,8 @@
+[Unit]
+Description=Back up the @APP_NAME@ database to S3
+OnFailure=@APP_NAME@-backup-failed.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=@HOST_CONFIG_DIRECTORY@/backup.env
+ExecStart=@APP_DIRECTORY@/host/backup-database.sh

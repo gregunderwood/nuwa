@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# The test images exist only locally, so pulling them and pruning them are skipped; everything else is real Docker.
+set -euo pipefail
+case "$*" in
+  'compose pull'* | 'image prune'*) exit 0 ;;
+  *) exec "$REAL_DOCKER" "$@" ;;
+esac

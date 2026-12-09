@@ -1,0 +1,172 @@
+name: Deploy with nuwa
+
+# Called from an app's own workflow; the caller grants id-token: write and sets concurrency.
+on:
+  workflow_call:
+    inputs:
+      config-file:
+        description: The app's nuwa.env, relative to its repository root
+        type: string
+        default: deploy/nuwa.env
+      sha:
+        description: Commit to deploy; its images are reused when already in ECR
+        type: string
+        required: false
+      environment:
+        description: GitHub environment the deploy role trusts
+        type: string
+        default: production
+      environment-url:
+        type: string
+        required: false
+      aws-role-arn:
+        description: Defaults to the environment's AWS_DEPLOY_ROLE_ARN variable
+        type: string
+        required: false
+      aws-region:
+        description: Overrides AWS_REGION from the config file
+        type: string
+        required: false
+      images:
+        description: Overrides IMAGES from the config file, as space-separated service=Dockerfile pairs
+        type: string
+        required: false
+      host-tag:
+        description: Overrides the host tag from the config file, as key=value
+        type: string
+        required: false
+      app-dir:
+        description: Overrides APP_DIRECTORY from the config file
+        type: string
+        required: false
+      build-context:
+        type: string
+        default: .
+      smoke-check-script:
+        description: Run after the release with SITE_DOMAIN, HOST_PUBLIC_IP and SMOKE_CHECK_HELPERS set
+        type: string
+        required: false
+      package-dir:
+        description: Where the app's package.json pins nuwa, so the host scripts match the constructs
+        type: string
+        default: .
+      node-version:
+        type: string
+        default: '22'
+
+permissions:
+  contents: read
+  id-token: write
+
+# Actions are pinned by SHA: this job holds AWS credentials, and tags can move.
+jobs:
+  deploy:
+    # The host is Graviton (arm64).
+    runs-on: ubuntu-24.04-arm
+    environment:
+      name: ${{ inputs.environment }}
+      url: ${{ inputs.environment-url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha || github.sha }}
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: npm
+          cache-dependency-path: ${{ inputs.package-dir }}/package-lock.json
+
+      - name: Install the pinned nuwa
+        working-directory: ${{ inputs.package-dir }}
+        run: |
+          npm ci --ignore-scripts
+          echo "NUWA_HOST_SCRIPTS=$(readlink -f node_modules/nuwa/host)" >> "$GITHUB_ENV"
+
+      - name: Read the nuwa config
+        env:
+          NUWA_CONFIG: ${{ inputs.config-file }}
+          INPUT_AWS_REGION: ${{ inputs.aws-region }}
+          INPUT_IMAGES: ${{ inputs.images }}
+          INPUT_HOST_TAG: ${{ inputs.host-tag }}
+          INPUT_APP_DIR: ${{ inputs.app-dir }}
+        run: |
+          [ -z "$INPUT_AWS_REGION" ] || export AWS_REGION=$INPUT_AWS_REGION
+          [ -z "$INPUT_IMAGES" ] || export IMAGES=$INPUT_IMAGES
+          [ -z "$INPUT_APP_DIR" ] || export APP_DIRECTORY=$INPUT_APP_DIR
+          if [ -n "$INPUT_HOST_TAG" ]; then
+            export HOST_TAG_KEY=${INPUT_HOST_TAG%%=*} HOST_TAG_VALUE=${INPUT_HOST_TAG#*=}
+          fi
+          host_directory=$NUWA_HOST_SCRIPTS
+          . "$NUWA_HOST_SCRIPTS/nuwa-config.sh"
+          load_nuwa_config
+          {
+            echo "NUWA_CONFIG=$(readlink -f "$NUWA_CONFIG")"
+            print_nuwa_config
+          } >> "$GITHUB_ENV"
+
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ inputs.aws-role-arn || vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@03f1aad4c6c7ffd436567f42f9384779290529bd # v2.1.7
+
+      - name: Find images already built
+        id: images
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          BUILD_CONTEXT: ${{ inputs.build-context }}
+        run: |
+          tag=$(git rev-parse HEAD)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          bake_file=$RUNNER_TEMP/nuwa-images.json
+          echo '{"target": {}}' > "$bake_file"
+          for image in $IMAGES; do
+            service=${image%%=*}
+            repository=$REPOSITORY_PREFIX/$service
+            # Tags are immutable, so only "not found" means build; any other
+            # error stops the deploy rather than looking like a missing image.
+            if error=$(aws ecr describe-images --repository-name "$repository" \
+                 --image-ids imageTag="$tag" 2>&1 >/dev/null); then
+              echo "The $service image for $tag already exists; skipping its build"
+              continue
+            elif ! grep -q ImageNotFoundException <<<"$error"; then
+              echo "$error"
+              exit 1
+            fi
+            jq --arg service "$service" --arg dockerfile "${image#*=}" \
+              --arg context "$BUILD_CONTEXT" --arg image "$REGISTRY/$repository:$tag" \
+              '.target[$service] = {
+                context: $context, dockerfile: $dockerfile, platforms: ["linux/arm64"],
+                tags: [$image], "cache-from": ["type=gha,scope=\($service)"],
+                "cache-to": ["type=gha,mode=max,scope=\($service)"]
+              }' "$bake_file" > "$bake_file.next"
+            mv "$bake_file.next" "$bake_file"
+          done
+          echo "bake-file=$bake_file" >> "$GITHUB_OUTPUT"
+          echo "targets=$(jq -r '.target | keys | join(",")' "$bake_file")" >> "$GITHUB_OUTPUT"
+
+      - if: steps.images.outputs.targets != ''
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - if: steps.images.outputs.targets != ''
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        with:
+          source: .
+          files: ${{ steps.images.outputs.bake-file }}
+          targets: ${{ steps.images.outputs.targets }}
+          push: true
+
+      - name: Roll out
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          IMAGE_TAG: ${{ steps.images.outputs.tag }}
+        run: '"$NUWA_HOST_SCRIPTS/deploy-to-host.sh"'
+
+      - name: Smoke check
+        if: inputs.smoke-check-script != ''
+        env:
+          SMOKE_CHECK_SCRIPT: ${{ inputs.smoke-check-script }}
+        run: SMOKE_CHECK_HELPERS=$NUWA_HOST_SCRIPTS/smoke-check-helpers.sh "./$SMOKE_CHECK_SCRIPT"

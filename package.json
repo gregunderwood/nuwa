@@ -1,0 +1,48 @@
+{
+  "name": "nuwa",
+  "version": "0.1.0",
+  "description": "One blueprint to deploy an app to its own small AWS host: CDK constructs, host scripts and a reusable GitHub deploy workflow",
+  "license": "MIT",
+  "repository": "github:gregunderwood/nuwa",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist",
+    "!dist/**/*.spec.*",
+    "host",
+    "templates"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepare": "npm run build",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "eslint . && prettier --check .",
+    "lint:shell": "shellcheck -x host/*.sh scripts/*.sh test/*/*.sh test/*/fake-aws/aws test/release/fake-host/* test/release/migrate.sh templates/deploy/*.sh",
+    "test": "vitest run",
+    "test:host": "test/release/run-release-tests.sh && test/deploy/run-deploy-test.sh",
+    "synth": "cd example && cdk synth --strict --quiet --no-lookups",
+    "compare-with-wayfinder": "scripts/compare-with-wayfinder.sh"
+  },
+  "peerDependencies": {
+    "aws-cdk-lib": "^2.275.0",
+    "cdk-nag": "^3.0.2",
+    "constructs": "^10.8.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.8.0",
+    "@types/node": "^22.0.0",
+    "aws-cdk": "2.1146.1",
+    "aws-cdk-lib": "2.275.0",
+    "cdk-nag": "3.0.2",
+    "constructs": "10.8.1",
+    "eslint": "^9.8.0",
+    "prettier": "^3.3.0",
+    "tsx": "^4.23.15",
+    "typescript": "~5.9.2",
+    "typescript-eslint": "^8.40.0",
+    "vitest": "^3.2.4"
+  }
+}

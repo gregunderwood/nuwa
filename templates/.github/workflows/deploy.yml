@@ -1,0 +1,30 @@
+name: Deploy
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  # Dispatch by hand with a commit SHA to roll back.
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full commit SHA to deploy (defaults to the tip of main)
+        required: false
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    uses: gregunderwood/nuwa/.github/workflows/deploy.yml@v0.1.0
+    with:
+      sha: ${{ inputs.sha || github.event.workflow_run.head_sha || github.sha }}
+      environment-url: https://myapp.example.com
+      smoke-check-script: deploy/smoke-check.sh

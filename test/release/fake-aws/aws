@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Stands in for S3 and SSM: `aws s3 cp` copies between local files and $FAKE_S3, and every parameter reads as secret-for-<name>.
+set -euo pipefail
+
+to_local_path() {
+  if [[ $1 == s3://* ]]; then echo "$FAKE_S3/${1#s3://}"; else echo "$1"; fi
+}
+
+copy_object() {
+  local destination_path
+  destination_path=$(to_local_path "$2")
+  mkdir -p "$(dirname "$destination_path")"
+  cp "$(to_local_path "$1")" "$destination_path"
+}
+
+read_parameter() {
+  while [ $# -gt 0 ]; do
+    [ "$1" = --name ] && echo "secret-for-$(basename "$2")"
+    shift
+  done
+}
+
+case "$1 $2" in
+  's3 cp') copy_object "$3" "$4" ;;
+  'ssm get-parameter') read_parameter "$@" ;;
+  *) echo "fake aws: unsupported: $*" >&2 && exit 1 ;;
+esac

@@ -9,13 +9,15 @@ app into the world on its own small AWS host, and repairs it when a release brea
 
 ## What it gives an app
 
-- **CDK constructs**, configured by one config: an optional account stack (the GitHub OIDC
+- **CDK stacks**, configured by one `NuwaAppConfig`: an optional account stack (the GitHub OIDC
   provider), a foundation (DNS zone, Elastic IP, ECR, a retained data volume, backups, the deploy
   role, alerts, a budget), a Graviton host reached by SSM with no SSH, and an uptime check.
-- **Host scripts:** a release that backs up, migrates, waits for health and rolls back on failure,
-  plus nightly backups to S3 and a restore.
+- **Host scripts**, configured by the app's `nuwa.env`: a release that backs up, migrates, waits
+  for health and rolls back on failure, plus nightly backups to S3 and a restore.
 - **A reusable GitHub workflow** that builds arm64 images, pushes them to ECR and deploys over SSM,
   then runs the app's own smoke checks.
+- **Starter files** in `templates/`: a hardened compose file, Caddy with Let's Encrypt, the CDK app,
+  `nuwa.env`, the calling workflow and a smoke check.
 
 Every app gets its own host, data and backups. Apps may share an AWS account, and then also share
 its GitHub OIDC provider, its CDK bootstrap, its account quotas such as Elastic IPs, and its spend:
@@ -25,6 +27,297 @@ each app's budget counts the whole account.
 
 It hosts apps on a cloud host. It does not deploy to devices on a LAN, and it never holds an app's
 secrets, account IDs or domains: those live in each app's own config.
+
+## Installing
+
+nuwa is installed from git, pinned to a tag, and never published to a registry:
+
+```bash
+npm install --save-dev github:gregunderwood/nuwa#v0.1.0 aws-cdk-lib constructs cdk-nag aws-cdk tsx
+```
+
+The repository holds TypeScript only. When npm installs a git dependency it runs the package's
+`prepare` script, which here compiles `dist/` with nuwa's own dev dependencies in a scratch
+directory before packing. `aws-cdk-lib`, `constructs` and `cdk-nag` are peer dependencies, so the
+app's copies are used and its construct tree has one `aws-cdk-lib`. The host scripts ship in the
+same package, so the scripts that deploy an app are the version its constructs came from.
+
+## From nothing to a live HTTPS domain
+
+You need an AWS account with an IAM user who signs in with `aws login`, a registered domain, a
+GitHub repository with a Dockerfile per image, Node 22, and the
+[Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html).
+
+1. **Install nuwa** as above, then copy the starter files into the repository without overwriting
+   anything:
+
+   ```bash
+   cp -r --update=none node_modules/nuwa/templates/. .
+   ```
+
+   That adds `infra/` (the CDK app), `deploy/nuwa.env`, `deploy/smoke-check.sh`, `caddy/Caddyfile`,
+   `docker-compose.yml`, `docker-compose.production.yml` and `.github/workflows/deploy.yml`.
+
+2. **Fill in `infra/bin/app.ts`** (see [Configuration](#configuration)). The GitHub subject is the
+   immutable form with numeric IDs, so a recreated repository of the same name cannot deploy:
+
+   ```bash
+   gh api repos/OWNER/REPO --jq '"repo:\(.owner.login)@\(.owner.id)/\(.name)@\(.id)"'
+   ```
+
+   If another app already created the account's GitHub OIDC provider, use
+   `oidcProvider: { existingProviderArn: GitHubOidcProvider.arnInAccount('<account>') }`.
+
+3. **Pin the AMI.** In `infra/`, the first `npx cdk synth` looks the AMI up and writes it to
+   `cdk.context.json`. Commit that file, so a new Amazon Linux release never replaces the host.
+   Read the cdk-nag report it prints.
+
+4. **Deploy the stacks** by hand, after reading the diff. CDK must be bootstrapped in the home
+   region and in us-east-1, where the uptime check lives:
+
+   ```bash
+   npx cdk bootstrap aws://<account>/<region> aws://<account>/us-east-1
+   npx cdk diff
+   npx cdk deploy --all
+   ```
+
+   The monthly budget counts the whole account's spend, not just this app's. With two apps in one
+   account, each budget measures both, so set each app's limit with the other in mind.
+
+5. **Point the domain at the zone:** set the `NameServers` output of `<App>Foundation` as the
+   domain's custom nameservers at the registrar.
+
+6. **Create the secrets** as SSM SecureStrings, from the CLI so they never touch the repository:
+
+   ```bash
+   for name in database-password session-secret; do
+     aws ssm put-parameter --region <region> --type SecureString \
+       --name /<app>/production/$name --value "$(openssl rand -hex 32)"
+   done
+   ```
+
+7. **Subscribe to the alerts**, unless `alertEmails` is set. Each subscription sends a
+   confirmation email:
+
+   ```bash
+   aws sns subscribe --region <region> --protocol email --notification-endpoint <email> \
+     --topic-arn arn:aws:sns:<region>:<account>:<app>-alerts
+   aws sns subscribe --region us-east-1 --protocol email --notification-endpoint <email> \
+     --topic-arn arn:aws:sns:us-east-1:<account>:<app>-uptime-alerts
+   ```
+
+8. **Connect GitHub:** create a `production` environment that accepts only `main`, and set its
+   `AWS_DEPLOY_ROLE_ARN` variable to the `DeployRoleArn` output.
+
+9. **Fill in `deploy/nuwa.env`**, the compose files and the smoke check, then merge to `main`. The
+   Deploy workflow builds the images and releases them on the host, and Caddy fetches a Let's
+   Encrypt certificate on the first request. The site is live at `https://<domain>`.
+
+## Configuration
+
+### `NuwaAppConfig`
+
+| Field                                             | Default                                | What it sets                                                                                                                                     |
+| ------------------------------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `appName`                                         | required                               | The prefix of every physical name: `<app>/<service>` repos, `<app>-github-deploy`, `<app>-alerts`, `<app>-web-*` alarms, the `<app>-data` volume |
+| `domain`, `account`, `region`, `availabilityZone` | required                               | The zone, and where the host and its data volume live: one zone, since a volume attaches only within its own                                     |
+| `instanceType`                                    | required                               | A Graviton type such as `t4g.small`; standard credits slow the host under load rather than billing for it                                        |
+| `services`                                        | required                               | An immutable ECR repository per `{ name }`; `repositoryUriOutputId` keeps an older output name                                                   |
+| `github.subject`, `github.environment`            | required                               | The only OIDC subject the deploy role trusts: `<subject>:environment:<environment>`                                                              |
+| `github.oidcProvider`                             | required                               | `{ createInFoundation: true }` or `{ existingProviderArn }`; see [below](#the-github-oidc-provider)                                              |
+| `secretParameters`                                | required                               | The full SSM parameter names the host may read, and nothing else                                                                                 |
+| `monthlyBudgetUsd`                                | required                               | A cost budget for the **whole account**, with no per-app filter, that alerts at 80% of actual and 100% of forecast spend                         |
+| `compose`                                         | required                               | The Docker Compose plugin release and the SHA-256 of its `docker-compose-linux-aarch64` asset                                                    |
+| `uptimeRegion`                                    | `us-east-1`                            | Route 53 publishes health check metrics only there                                                                                               |
+| `hostTag`                                         | `<app>:role` = `web`                   | How the deploy role and the host find the instance, so it can be replaced                                                                        |
+| `appDirectory`, `dataDirectory`                   | `/opt/<app>`, `/var/lib/<app>`         | Where releases unpack, and where the data volume mounts                                                                                          |
+| `dataVolumeGib`, `dataFilesystemLabel`            | `10`, `<app>-data`                     | The retained volume; ext4 labels hold 16 characters, so a long app name must set a shorter label                                                 |
+| `backupBucketName`, `backupRetentionDays`         | `<app>-backups-<account>`, `30`        | The private, versioned, SSL-only backup bucket                                                                                                   |
+| `alertEmails`                                     | none                                   | Subscribed to both alert topics; leave it empty to subscribe from the CLI and keep addresses out of the repository                               |
+| `uptimeCheckPath`                                 | `/`                                    | What the Route 53 HTTPS check fetches                                                                                                            |
+| `hasWwwRecord`                                    | `true`                                 | A `www` record beside the apex                                                                                                                   |
+| `vpcCidr`, `imagesKept`, `domainRegistrar`        | `10.40.0.0/24`, `20`, `your registrar` | The VPC, the ECR lifecycle rule, and the wording of the `NameServers` output                                                                     |
+
+`createNuwaStacks(app, config, options)` makes the three stacks, named `<App>Foundation`,
+`<App>Host` and `<App>Uptime` (or `options.stackIdPrefix`), and `checkWithCdkNag(app)` adds the
+cdk-nag AwsSolutions checks. `NuwaFoundationStack`, `NuwaHostStack`, `NuwaUptimeStack` and
+`NuwaAccountStack` are exported on their own for apps that wire them differently.
+
+### `nuwa.env`
+
+The host scripts and the deploy workflow read one `KEY=value` file. A variable already set in the
+environment wins over the file, which is how CI points a script at a scratch directory.
+
+| Key                                                                   | Default                                                  | What it does                                                                            |
+| --------------------------------------------------------------------- | -------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `APP_NAME`, `SITE_DOMAIN`, `AWS_REGION`                               | required                                                 | As in the CDK config                                                                    |
+| `IMAGES`                                                              | required to deploy                                       | `service=Dockerfile` pairs; compose reads each image as `<SERVICE>_IMAGE`               |
+| `BACKUP_BUCKET`, `ALERTS_TOPIC_ARN`                                   | required with a database                                 | Where backups go, and where a failed nightly backup is reported                         |
+| `SECRETS`, `SECRET_PARAMETER_PATH`                                    | none, `/<app>/production`                                | `VARIABLE=parameter-name` pairs, read from SSM into the host's root-only `.env`         |
+| `MIGRATION_SERVICE`, `MIGRATE_COMMAND`, `REVERT_MIGRATION_COMMAND`    | none                                                     | Run in the new image; set all three or none, since a rollback needs the revert command  |
+| `MIGRATIONS_TABLE`, `MIGRATION_NAME_COLUMN`, `MIGRATION_ORDER_COLUMN` | `migrations`, `name`, `id`                               | How a rollback counts and names the migrations a release applied                        |
+| `DATABASE_SERVICE`, `DATABASE_USER`, `DATABASE_NAME`                  | `postgres`, `<app>`, `<app>`                             | The Postgres service; an empty `DATABASE_SERVICE` turns off backups and migrations      |
+| `APP_DIRECTORY`, `DATA_DIRECTORY`, `HOST_TAG_KEY`, `HOST_TAG_VALUE`   | as in the CDK config                                     | Must match it                                                                           |
+| `COMPOSE_FILES`                                                       | `docker-compose.yml:docker-compose.production.yml`       | Written to the host's `.env` as `COMPOSE_FILE`                                          |
+| `RELEASE_FILES`                                                       | `docker-compose.yml docker-compose.production.yml caddy` | Shipped to the app directory with every deploy                                          |
+| `BACKUP_SCHEDULE`                                                     | `*-*-* 10:30:00 UTC`                                     | The `OnCalendar` of `<app>-backup.timer`                                                |
+| `HEALTHY_TIMEOUT_SECONDS`                                             | `180`                                                    | How long a release may take to become healthy                                           |
+| `AFTER_RELEASE_COMMAND`                                               | `caddy reload`                                           | Run after a healthy release; a reload keeps the old Caddyfile if the new one is invalid |
+| `HOST_CONFIG_DIRECTORY`, `SYSTEMD_DIRECTORY`                          | `/etc/<app>`, `/etc/systemd/system`                      | Where the host keeps `backup.env` and the rendered backup units                         |
+
+### The deploy workflow
+
+```yaml
+jobs:
+  deploy:
+    uses: gregunderwood/nuwa/.github/workflows/deploy.yml@v0.1.0
+    with:
+      sha: ${{ inputs.sha || github.event.workflow_run.head_sha || github.sha }}
+      environment-url: https://myapp.example.com
+      smoke-check-script: deploy/smoke-check.sh
+```
+
+The caller grants `id-token: write` and sets its own `concurrency`. The inputs are `config-file`
+(`deploy/nuwa.env`), `sha`, `environment` (`production`), `environment-url`, `aws-role-arn`
+(defaulting to the environment's `AWS_DEPLOY_ROLE_ARN` variable), `aws-region`, `images`,
+`host-tag` and `app-dir` (each overriding `nuwa.env`), `build-context` (`.`),
+`smoke-check-script`, `package-dir` (where the app's `package.json` pins nuwa, `.`) and
+`node-version` (`22`).
+
+It installs the app's pinned nuwa with `npm ci --ignore-scripts`, which skips the build because
+only the host scripts are needed. It builds each image for `linux/arm64`, tagged with the commit
+SHA, and skips any already in ECR, since tags are immutable. Then `deploy-to-host.sh` finds the
+host by its tag and sends `RELEASE_FILES`, nuwa's host scripts and the resolved `nuwa.env` over SSM
+Run Command. On the host, `activate-release.sh` refuses to start unless the data volume is mounted,
+writes `.env` from SSM, installs the backup timer, pulls, and runs `release.sh` and the
+after-release command. Last, the smoke check runs with `SITE_DOMAIN`, `HOST_PUBLIC_IP` and
+`SMOKE_CHECK_HELPERS`: a file of `fetch_from_host`, `expect_status` and `expect_header`, which pin
+the domain to the host's IP.
+
+## Extension points
+
+- **App-specific host setup** goes in `createNuwaStacks(app, config, { additionalUserDataCommands })`
+  or `buildHostUserData({ additionalCommands })`. The commands run last on first boot, once Docker
+  is up and the data volume is mounted; the tempestas hub installs Tailscale here. Changing them
+  replaces the host. They run with tracing off (`set +x`) while the rest of the boot script traces
+  every line to the boot log and the EC2 console output. Read any secret they need from SSM at boot,
+  never inline, since inline values land in the CloudFormation template.
+- **More resources** hang off the stacks' public members: `foundation.zone`,
+  `foundation.elasticIp`, `foundation.repositories`, `foundation.deployRole`, `foundation.alerts`,
+  `host.instance`, `host.securityGroup`, `host.vpc` and `uptime.uptimeAlerts`. For example, a
+  wildcard record for per-name certificates is
+  `new route53.ARecord(foundation, 'Wildcard', { zone: foundation.zone, recordName: '*', target: route53.RecordTarget.fromIpAddresses(foundation.elasticIp.attrPublicIp) })`.
+- **A secret read at boot** must be listed in `secretParameters`, because the host role may read
+  those parameters and no others.
+- **Smoke checks** are the app's own script, and **after-release steps** are
+  `AFTER_RELEASE_COMMAND`.
+
+## The GitHub OIDC provider
+
+AWS allows one `token.actions.githubusercontent.com` provider per account. The first app creates
+it, either in its foundation (`oidcProvider: { createInFoundation: true }`) or in a
+`NuwaAccountStack` of its own. Every other app references it with
+`{ existingProviderArn: GitHubOidcProvider.arnInAccount('<account>') }`. `GitHubOidcProvider`
+subclasses `OidcProviderNative`, so a provider made with the construct ID `GitHubOidc` keeps the
+logical ID of one made directly.
+
+## The compose baseline
+
+`templates/docker-compose.yml` is the hardening every app service keeps: a read-only root with
+`/tmp` on tmpfs, `cap_drop: [ALL]`, `no-new-privileges`, a memory limit, a healthcheck that gates
+the release, and log rotation of 3 × 10 MB, since Docker never rotates logs on its own. Postgres and
+Caddy write their data, so they skip the read-only root; their data lives on the retained volume
+through `docker-compose.production.yml`. Caddy mounts its directory rather than the file, because a
+single-file bind mount stays on the copy a deploy replaces.
+
+## Operating an app
+
+- **Roll back** by running the app's Deploy workflow with the SHA to return to. Its images are
+  still in ECR, so nothing is rebuilt. The schema stays, which is safe when migrations expand
+  before they contract. A release that never becomes healthy rolls itself back: the previous images
+  first, then the migrations it applied, reverted with the new image, since only it knows their
+  `down`. A line starting `ROLLBACK INCOMPLETE` names whatever it could not undo.
+- **Get a shell** with `aws ssm start-session --target <InstanceId>`; there is no SSH and no key.
+- **Back up and restore** from a shell on the host. `latest` skips pre-deploy backups, since after
+  a lost volume the newest is of an empty database:
+
+  ```bash
+  set -a && . /etc/<app>/backup.env && set +a && cd /opt/<app>
+  host/backup-database.sh
+  host/restore-database.sh latest <app>_restore_drill
+  ```
+
+- **Replace the host** with `npx cdk deploy <App>Host`. The new host attaches the retained data
+  volume itself, retrying until the old one lets go, and a deploy brings the site back.
+
+## Migrating wayfinder
+
+wayfinder adopts nuwa with no resource replaced. `npm run compare-with-wayfinder` synthesizes
+wayfinder's own `infra/` at its last commit before nuwa, and nuwa's stacks with wayfinder's config,
+both with wayfinder's `cdk.json` and pinned AMI. It then diffs the three templates and each stack's
+name, environment and termination protection. They are identical, so after the switch `cdk diff`
+shows no change at all. CI runs the same comparison on every change to nuwa.
+
+1. **Install** `github:gregunderwood/nuwa#v0.1.0` at the repository root.
+2. **Replace `infra/lib/*-stack.ts` and `host-user-data.ts`** with `createNuwaStacks`. Keep the
+   stack IDs, the OIDC provider in the foundation, the `RepositoryUri` output name and the
+   registrar's name. [`scripts/synth-wayfinder-on-nuwa.ts`](scripts/synth-wayfinder-on-nuwa.ts) is
+   this mapping:
+
+   ```ts
+   createNuwaStacks(app, {
+     ...CONFIG,
+     appName: 'wayfinder',
+     services: [
+       { name: 'web', repositoryUriOutputId: 'RepositoryUri' },
+       { name: 'api' },
+     ],
+     github: { ...CONFIG.github, oidcProvider: { createInFoundation: true } },
+     domainRegistrar: 'Namecheap',
+   });
+   checkWithCdkNag(app);
+   ```
+
+3. **Add `deploy/nuwa.env`** with the values the Deploy workflow's `env` holds today. Every other
+   key defaults to what wayfinder already uses:
+
+   ```bash
+   APP_NAME=wayfinder
+   SITE_DOMAIN=<domain>
+   AWS_REGION=<region>
+   IMAGES=web=Dockerfile.web api=Dockerfile.server
+   BACKUP_BUCKET=<backup bucket>
+   ALERTS_TOPIC_ARN=<alerts topic ARN>
+   SECRETS=DATABASE_PASSWORD=database-password JWT_SECRET=jwt-secret DATA_ENCRYPTION_KEY=data-encryption-key
+   MIGRATION_SERVICE=api
+   MIGRATE_COMMAND=node main.js migrate:run
+   REVERT_MIGRATION_COMMAND=node main.js migrate:revert
+   ```
+
+4. **Delete `deploy/host/` and `.github/scripts/deploy-to-host.sh`.** The rendered systemd units
+   keep their names (`wayfinder-backup.timer` and the rest), `/etc/wayfinder/backup.env` stays, and
+   the scripts still land in `/opt/wayfinder/host/`, so the runbook in `docs/Deployment.md` holds.
+5. **Call the shared workflow** from `.github/workflows/deploy.yml`, keeping its triggers and
+   concurrency, and move the outside checks into `deploy/smoke-check.sh` with `fetch_from_host` and
+   `expect_status`. The image build cache keeps its `web` and `api` scopes.
+6. **Point CI's rollback tests** at `node_modules/nuwa/host/release.sh` with
+   `NUWA_CONFIG=deploy/nuwa.env`, after `npm ci`. The arguments and log lines are unchanged:
+   `release.sh <label> [<previous web image> <previous api image>]`, in the order of `IMAGES`.
+7. **Run `npx cdk diff`**, expect no differences, then deploy once through the shared workflow.
+
+## Developing nuwa
+
+```bash
+npm ci
+npm run typecheck && npm run lint && npm run lint:shell
+npm test                        # the constructs, with cdk-nag
+npm run synth                   # the example app; needs no AWS access
+npm run test:host               # release, rollback and restore against a toy app on Docker
+npm run compare-with-wayfinder  # needs a wayfinder checkout at ../wayfinder
+```
+
+**Construct IDs are resource identities.** Renaming one, or nesting a resource inside a new
+construct, replaces it in every app built on nuwa. The wayfinder comparison catches that in CI.
 
 ## Licence
 

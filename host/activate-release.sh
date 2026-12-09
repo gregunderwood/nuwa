@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# Usage: activate-release.sh <image tag> <registry>: on the host, as root, once deploy-to-host.sh has
+# unpacked the release into the app directory. Writes .env, installs the backup timer and runs the release.
+set -euo pipefail
+host_directory=$(dirname "$(readlink -f "$0")")
+# shellcheck source=host/nuwa-config.sh
+. "$host_directory/nuwa-config.sh"
+load_nuwa_config
+image_tag=${1:?image tag}
+registry=${2:?registry}
+mapfile -t services < <(image_services)
+declare -A secret_values
+
+main() {
+  # Postgres must never quietly write to the root disk.
+  mountpoint -q "$DATA_DIRECTORY" || { echo "the data volume is not mounted at $DATA_DIRECTORY"; exit 1; }
+  cd "$APP_DIRECTORY"
+  local previous_tag previous_images=()
+  previous_tag=$(sed -n 's/^IMAGE_TAG=//p' .env 2>/dev/null || true)
+  read_secrets
+  if has_database; then
+    install_backups
+  fi
+  if [ -n "$previous_tag" ] && [ "$previous_tag" != "$image_tag" ]; then
+    mapfile -t previous_images < <(image_references "$previous_tag")
+  fi
+
+  write_env "$image_tag"
+  docker compose pull --quiet
+  # A failed release restores the previous tag, whose images are still local because pruning runs only after success.
+  if ! "$host_directory/release.sh" "pre-deploy-$image_tag" "${previous_images[@]}"; then
+    [ ${#previous_images[@]} -eq 0 ] || write_env "$previous_tag"
+    exit 1
+  fi
+  run_after_release_command
+  docker image prune -af >/dev/null
+  docker compose ps --format '{{.Service}}: {{.Status}}'
+}
+
+# SECRETS pairs each variable with its parameter: "DATABASE_PASSWORD=database-password".
+read_secrets() {
+  local secret
+  for secret in ${SECRETS:-}; do
+    secret_values[${secret%%=*}]=$(aws ssm get-parameter --region "$AWS_REGION" \
+      --name "$SECRET_PARAMETER_PATH/${secret#*=}" \
+      --with-decryption --query Parameter.Value --output text)
+  done
+}
+
+image_references() {
+  local tag=$1 service
+  for service in "${services[@]}"; do
+    image_reference "$registry" "$service" "$tag"
+  done
+}
+
+write_env() {
+  local tag=$1 service secret
+  (
+    umask 077
+    {
+      echo "COMPOSE_FILE=$COMPOSE_FILES"
+      echo "IMAGE_TAG=$tag"
+      for service in "${services[@]}"; do
+        echo "$(image_variable_name "$service")=$(image_reference "$registry" "$service" "$tag")"
+      done
+      echo "SITE_DOMAIN=$SITE_DOMAIN"
+      for secret in ${SECRETS:-}; do
+        echo "${secret%%=*}=${secret_values[${secret%%=*}]}"
+      done
+    } >.env
+  )
+}
+
+install_backups() {
+  mkdir -p "$HOST_CONFIG_DIRECTORY"
+  (umask 077 && printf 'BACKUP_BUCKET=%s\nAWS_REGION=%s\nALERTS_TOPIC_ARN=%s\n' \
+    "$BACKUP_BUCKET" "$AWS_REGION" "$ALERTS_TOPIC_ARN" >"$HOST_CONFIG_DIRECTORY/backup.env")
+  local unit_template
+  for unit_template in "$host_directory"/systemd/*; do
+    render_unit "$unit_template" >"$SYSTEMD_DIRECTORY/$APP_NAME-$(basename "$unit_template")"
+  done
+  systemctl daemon-reload
+  systemctl enable --now "$APP_NAME-backup.timer"
+}
+
+render_unit() {
+  sed -e "s|@APP_NAME@|$APP_NAME|g" \
+    -e "s|@APP_DIRECTORY@|$APP_DIRECTORY|g" \
+    -e "s|@HOST_CONFIG_DIRECTORY@|$HOST_CONFIG_DIRECTORY|g" \
+    -e "s|@BACKUP_SCHEDULE@|$BACKUP_SCHEDULE|g" "$1"
+}
+
+# A Caddy reload validates the new Caddyfile first and keeps serving the old one if it is invalid.
+run_after_release_command() {
+  [ -n "$AFTER_RELEASE_COMMAND" ] || return 0
+  bash -c "$AFTER_RELEASE_COMMAND"
+}
+
+main

@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Stands in for the data volume being mounted.
+exit 0

@@ -1,0 +1,10 @@
+[Unit]
+Description=Nightly @APP_NAME@ database backup
+
+[Timer]
+OnCalendar=@BACKUP_SCHEDULE@
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

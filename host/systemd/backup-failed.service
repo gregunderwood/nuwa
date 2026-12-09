@@ -1,0 +1,7 @@
+[Unit]
+Description=Alert that the @APP_NAME@ database backup failed
+
+[Service]
+Type=oneshot
+EnvironmentFile=@HOST_CONFIG_DIRECTORY@/backup.env
+ExecStart=/usr/bin/bash -c 'aws sns publish --region "$AWS_REGION" --topic-arn "$ALERTS_TOPIC_ARN" --subject "@APP_NAME@ backup failed" --message "The nightly database backup failed on $(hostname). See: journalctl -u @APP_NAME@-backup"'

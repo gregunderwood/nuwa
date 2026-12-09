@@ -1,0 +1,29 @@
+{
+  "compilerOptions": {
+    "target": "es2022",
+    "lib": ["es2022"],
+    "module": "commonjs",
+    "moduleResolution": "node",
+    "strict": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "declaration": true,
+    "sourceMap": true,
+    "types": ["node", "vitest/globals"],
+    "baseUrl": ".",
+    "paths": {
+      "nuwa": ["src/index.ts"]
+    }
+  },
+  "include": [
+    "src/**/*.ts",
+    "example/**/*.ts",
+    "scripts/**/*.ts",
+    "templates/infra/**/*.ts",
+    "vitest.config.ts"
+  ]
+}
