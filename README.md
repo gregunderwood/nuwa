@@ -52,7 +52,7 @@ GitHub repository with a Dockerfile per image, Node 22, and the
    anything:
 
    ```bash
-   cp -rn node_modules/nuwa/templates/. .
+   cp -r --update=none node_modules/nuwa/templates/. .
    ```
 
    That adds `infra/` (the CDK app), `deploy/nuwa.env`, `deploy/smoke-check.sh`, `caddy/Caddyfile`,
