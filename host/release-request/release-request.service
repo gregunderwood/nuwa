@@ -1,0 +1,8 @@
+[Unit]
+Description=Release the @APP_NAME@ version its app asked for
+
+[Service]
+Type=oneshot
+# Docker finds the ECR credential helper through /root/.docker, and systemd sets no HOME for root services.
+Environment=HOME=/root
+ExecStart=@APP_DIRECTORY@/host/handle-release-request.sh

@@ -1,0 +1,27 @@
+name: Build a release
+
+# Builds and stages a version's images; the app's owner releases it from the app.
+on:
+  push:
+    tags: ['v*']
+  # Dispatch by hand with a version to rebuild or restage it.
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The git tag of the version to build, such as v1.2.3
+        required: true
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: build-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    uses: gregunderwood/nuwa/.github/workflows/deploy.yml@v0.1.0
+    with:
+      sha: ${{ inputs.version || github.sha }}
+      version: ${{ inputs.version || github.ref_name }}

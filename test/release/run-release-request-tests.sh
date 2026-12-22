@@ -1,0 +1,258 @@
+#!/usr/bin/env bash
+# Usage: run-release-request-tests.sh [<case>...]: every case with no names. Stages versions of a toy app the way
+# deploy-to-host.sh does, asks for them from inside a container, and runs the request handler the way systemd would.
+set -euo pipefail
+test_dir=$(dirname "$(readlink -f "$0")")
+nuwa_root=$(dirname "$(dirname "$test_dir")")
+# shellcheck source=test/release/test-helpers.sh
+. "$test_dir/test-helpers.sh"
+
+scratch_dir=$(mktemp -d)
+registry=nuwa.test
+first_version=v1.0.0
+next_version=v1.1.0
+unhealthy_version=v1.2.0
+version_missing_from_ecr=v1.3.0
+version_never_staged=v2.0.0
+container_request_dir=/run/nuwa/release-request
+container_status_dir=/run/nuwa/release-status
+
+export NUWA_CONFIG=$test_dir/nuwa.env
+export APP_DIRECTORY=$scratch_dir/app
+export DATA_DIRECTORY=$scratch_dir/data
+export HOST_CONFIG_DIRECTORY=$scratch_dir/etc
+export SYSTEMD_DIRECTORY=$scratch_dir/systemd
+export RELEASE_ON=request
+export RELEASE_REQUESTER_UID
+RELEASE_REQUESTER_UID=$(id -u)
+export RELEASE_FILES=docker-compose.yml
+export COMPOSE_FILES=docker-compose.yml
+export COMPOSE_PROJECT_NAME=nuwa-release-request-test
+export IMAGES='app=Dockerfile worker=Dockerfile'
+export SITE_DOMAIN=release.example
+export ALERTS_TOPIC_ARN=arn:aws:sns:ca-central-1:111111111111:release-alerts
+export AFTER_RELEASE_COMMAND=true
+export FAKE_S3=$scratch_dir/s3
+export FAKE_ECR_IMAGES=$scratch_dir/ecr-images
+export FAKE_SYSTEMCTL_LOG=$scratch_dir/systemctl.log
+REAL_DOCKER=$(command -v docker)
+export REAL_DOCKER
+export PATH=$test_dir/fake-host:$test_dir/fake-aws:$PATH
+request_dir=$DATA_DIRECTORY/release-request
+status_file=$DATA_DIRECTORY/release-status/status.json
+status_history=$DATA_DIRECTORY/release-status/history.jsonl
+handler_log=$scratch_dir/handler.log
+all_cases=(releases-a-requested-version refuses-bad-requests rolls-back-an-unhealthy-release)
+
+main() {
+  trap clean_up EXIT
+  local cases=("$@")
+  [ ${#cases[@]} -gt 0 ] || cases=("${all_cases[@]}")
+  build_the_versions
+  local test_case
+  for test_case in "${cases[@]}"; do
+    echo "== $test_case"
+    start_a_fresh_host
+    "it_${test_case//-/_}"
+  done
+  echo "All release request tests passed."
+}
+
+it_releases_a_requested_version() {
+  ask_from_the_app_container "$next_version"
+  release_in_the_background
+  wait_for_state releasing
+  echo "Asking for $next_version again while it releases"
+  ask_from_the_app_container "$next_version"
+  wait_for_the_handler
+  show_the_status_history
+  expect_status_entry released "$next_version" "$first_version"
+  expect_status refused "$next_version" "$next_version" "$next_version is already released."
+  expect_running_image app "$registry/release/app:$next_version"
+  expect_applied_migrations '001_create_notes 002_add_note_body'
+}
+
+it_refuses_bad_requests() {
+  local app_container
+  app_container=$(compose ps -q app)
+
+  ask_from_the_app_container "$version_missing_from_ecr"
+  handle_requests
+  expect_status refused "$version_missing_from_ecr" "$first_version" "ECR has no app worker image for $version_missing_from_ecr."
+
+  ask_from_the_app_container "$version_never_staged"
+  handle_requests
+  expect_status refused "$version_never_staged" "$first_version" \
+    "$version_never_staged was never staged on this host; build its tag first."
+
+  local bad_request
+  for bad_request in 'v1.1.0; rm -rf /' $'v1.1.0\nv1.2.0' '../../etc' ''; do
+    ask_from_the_app_container "$bad_request"
+    handle_requests
+    expect_status refused '' "$first_version" 'The request must be one line naming a version such as v1.2.3.'
+  done
+
+  echo "Pointing the request at a host file from inside the container"
+  in_the_app_container "ln -s /etc/shadow $container_request_dir/version"
+  handle_requests
+  expect_status refused '' "$first_version" 'The request must be one line naming a version such as v1.2.3.'
+
+  echo "Writing the status from inside the container"
+  if in_the_app_container "echo forged > $container_status_dir/status.json" 2>/dev/null; then
+    fail 'the app container could write the release status'
+  fi
+  [ "$(compose ps -q app)" = "$app_container" ] || fail 'a refused request replaced the app container'
+  expect_running_image app "$registry/release/app:$first_version"
+  echo "The app still runs $first_version"
+}
+
+it_rolls_back_an_unhealthy_release() {
+  ask_from_the_app_container "$unhealthy_version"
+  handle_requests
+  show_the_status_history
+  expect_status_entry releasing "$unhealthy_version" "$first_version"
+  expect_status rolled-back "$unhealthy_version" "$first_version" \
+    "The release never became healthy. $first_version is serving again."
+  expect_running_image app "$registry/release/app:$first_version"
+  expect_applied_migrations '001_create_notes'
+  expect_line "$APP_DIRECTORY/.env" "IMAGE_TAG=$first_version"
+}
+
+build_the_versions() {
+  build_image v1 '001_create_notes'
+  build_image v2 '001_create_notes 002_add_note_body'
+  build_image unhealthy '001_create_notes 002_add_note_body 003_create_tags' false
+  tag_version "$first_version" v1
+  tag_version "$next_version" v2
+  tag_version "$unhealthy_version" unhealthy
+  tag_version "$version_missing_from_ecr" v2
+  for version in "$first_version" "$next_version" "$unhealthy_version"; do
+    printf 'release/app:%s\nrelease/worker:%s\n' "$version" "$version" >>"$FAKE_ECR_IMAGES"
+  done
+}
+
+tag_version() {
+  local version=$1 image=$2
+  docker tag "$test_image_name:$image" "$registry/release/app:$version"
+  docker tag "$test_image_name:v1" "$registry/release/worker:$version"
+}
+
+start_a_fresh_host() {
+  compose down --volumes --remove-orphans >/dev/null 2>&1 || true
+  rm -rf "$APP_DIRECTORY" "$DATA_DIRECTORY" "$HOST_CONFIG_DIRECTORY" "$SYSTEMD_DIRECTORY" "$FAKE_SYSTEMCTL_LOG"
+  mkdir -p "$APP_DIRECTORY/releases" "$DATA_DIRECTORY" "$HOST_CONFIG_DIRECTORY" "$SYSTEMD_DIRECTORY"
+  local version
+  for version in "$first_version" "$next_version" "$unhealthy_version" "$version_missing_from_ecr"; do
+    stage "$version"
+  done
+  expect_line "$SYSTEMD_DIRECTORY/release-release-request.path" "PathExists=$request_dir/version"
+  expect_line "$SYSTEMD_DIRECTORY/release-release-request.service" \
+    "ExecStart=$APP_DIRECTORY/host/handle-release-request.sh"
+  expect_line "$FAKE_SYSTEMCTL_LOG" 'enable --now release-release-request.path'
+  echo "$first_version > $request_dir/version" >&2
+  echo "$first_version" >"$request_dir/version"
+  handle_requests
+  expect_status released "$first_version" '' "$first_version is serving."
+}
+
+# What deploy-to-host.sh sends: the release files and nuwa's host scripts, unpacked beside the releases.
+stage() {
+  local incoming=$APP_DIRECTORY/releases/$1.incoming
+  mkdir -p "$incoming"
+  cp "$test_dir/docker-compose.yml" "$incoming/"
+  cp -R "$nuwa_root/host" "$incoming/host"
+  "$incoming/host/stage-release.sh" "$1" "$registry" >/dev/null
+}
+
+# Like the compose template: the request folder writable, the status folder read-only, and nothing else of the host.
+in_the_app_container() {
+  docker run --rm --user "$RELEASE_REQUESTER_UID" --read-only --cap-drop ALL \
+    --security-opt no-new-privileges:true --entrypoint sh \
+    --volume "$request_dir:$container_request_dir" \
+    --volume "$DATA_DIRECTORY/release-status:$container_status_dir:ro" \
+    "$test_image_name:v1" -c "$1"
+}
+
+ask_from_the_app_container() {
+  echo "app container: writes '$1' to $container_request_dir/version"
+  in_the_app_container "printf '%s\n' '$1' > $container_request_dir/version.next &&
+    mv $container_request_dir/version.next $container_request_dir/version"
+}
+
+handle_requests() {
+  "$APP_DIRECTORY/host/handle-release-request.sh" >"$handler_log" 2>&1 || {
+    cat "$handler_log"
+    fail 'the request handler failed'
+  }
+  grep '^Release request:' "$handler_log"
+}
+
+release_in_the_background() {
+  "$APP_DIRECTORY/host/handle-release-request.sh" >"$handler_log" 2>&1 &
+  handler_pid=$!
+}
+
+wait_for_the_handler() {
+  wait "$handler_pid" || { cat "$handler_log"; fail 'the request handler failed'; }
+}
+
+wait_for_state() {
+  local attempt
+  for attempt in $(seq 1 100); do
+    [ "$(jq -r .state "$status_file" 2>/dev/null)" = "$1" ] && return 0
+    sleep 0.1
+  done
+  fail "the status never became $1 (attempt $attempt)"
+}
+
+show_the_status_history() {
+  echo "$status_history:"
+  sed 's/^/  /' "$status_history"
+}
+
+expect_status() {
+  local state=$1 requested=$2 previous=$3 reason=$4
+  echo "status.json: $(cat "$status_file")"
+  jq -e --arg state "$state" --arg requested "$requested" --arg previous "$previous" --arg reason "$reason" \
+    '.state == $state and .requested == $requested and .previous == $previous and .reason == $reason' \
+    "$status_file" >/dev/null || fail "expected $state of [$requested] after [$previous]: $reason"
+}
+
+expect_status_entry() {
+  jq -e --arg state "$1" --arg requested "$2" --arg previous "$3" \
+    'select(.state == $state and .requested == $requested and .previous == $previous)' \
+    "$status_history" >/dev/null || fail "the status history lacks $1 of $2 after $3"
+}
+
+expect_running_image() {
+  local service=$1 expected_image=$2
+  [ "$(docker inspect --format '{{.Config.Image}}' "$(compose ps -q "$service")")" = "$expected_image" ] ||
+    fail "$service is not running $expected_image"
+}
+
+expect_applied_migrations() {
+  local applied
+  applied=$(compose exec -T postgres psql -U release -d release -tAc 'SELECT name FROM migrations ORDER BY id' |
+    paste -sd ' ')
+  [ "$applied" = "$1" ] || fail "applied migrations are [$applied], expected [$1]"
+}
+
+# The host's .env names the images once a version is released; before that, only the project name matters.
+compose() {
+  if [ -f "$APP_DIRECTORY/.env" ]; then
+    (cd "$APP_DIRECTORY" && docker compose "$@")
+  else
+    (cd "$test_dir" && APP_IMAGE=unused docker compose "$@")
+  fi
+}
+
+clean_up() {
+  compose down --volumes --remove-orphans >/dev/null 2>&1 || true
+  local version
+  for version in "$first_version" "$next_version" "$unhealthy_version" "$version_missing_from_ecr"; do
+    docker image rm "$registry/release/app:$version" "$registry/release/worker:$version" >/dev/null 2>&1 || true
+  done
+  rm -rf "$scratch_dir"
+}
+
+main "$@"

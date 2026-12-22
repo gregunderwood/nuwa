@@ -12,6 +12,10 @@ on:
         description: Commit to deploy; its images are reused when already in ECR
         type: string
         required: false
+      version:
+        description: With RELEASE_ON=request, the version to build and stage; defaults to the git tag run on
+        type: string
+        required: false
       environment:
         description: GitHub environment the deploy role trusts
         type: string
@@ -118,35 +122,14 @@ jobs:
         env:
           REGISTRY: ${{ steps.ecr.outputs.registry }}
           BUILD_CONTEXT: ${{ inputs.build-context }}
+          VERSION: ${{ inputs.version }}
         run: |
-          tag=$(git rev-parse HEAD)
+          tag=$("$NUWA_HOST_SCRIPTS/choose-image-tag.sh")
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           bake_file=$RUNNER_TEMP/nuwa-images.json
-          echo '{"target": {}}' > "$bake_file"
-          for image in $IMAGES; do
-            service=${image%%=*}
-            repository=$REPOSITORY_PREFIX/$service
-            # Tags are immutable, so only "not found" means build; any other
-            # error stops the deploy rather than looking like a missing image.
-            if error=$(aws ecr describe-images --repository-name "$repository" \
-                 --image-ids imageTag="$tag" 2>&1 >/dev/null); then
-              echo "The $service image for $tag already exists; skipping its build"
-              continue
-            elif ! grep -q ImageNotFoundException <<<"$error"; then
-              echo "$error"
-              exit 1
-            fi
-            jq --arg service "$service" --arg dockerfile "${image#*=}" \
-              --arg context "$BUILD_CONTEXT" --arg image "$REGISTRY/$repository:$tag" \
-              '.target[$service] = {
-                context: $context, dockerfile: $dockerfile, platforms: ["linux/arm64"],
-                tags: [$image], "cache-from": ["type=gha,scope=\($service)"],
-                "cache-to": ["type=gha,mode=max,scope=\($service)"]
-              }' "$bake_file" > "$bake_file.next"
-            mv "$bake_file.next" "$bake_file"
-          done
+          targets=$(IMAGE_TAG=$tag "$NUWA_HOST_SCRIPTS/plan-image-builds.sh" "$bake_file")
           echo "bake-file=$bake_file" >> "$GITHUB_OUTPUT"
-          echo "targets=$(jq -r '.target | keys | join(",")' "$bake_file")" >> "$GITHUB_OUTPUT"
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
 
       - if: steps.images.outputs.targets != ''
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -159,6 +142,7 @@ jobs:
           targets: ${{ steps.images.outputs.targets }}
           push: true
 
+      # An app that releases on request only stages the release here; it goes live when the app asks.
       - name: Roll out
         env:
           REGISTRY: ${{ steps.ecr.outputs.registry }}
@@ -166,7 +150,7 @@ jobs:
         run: '"$NUWA_HOST_SCRIPTS/deploy-to-host.sh"'
 
       - name: Smoke check
-        if: inputs.smoke-check-script != ''
+        if: inputs.smoke-check-script != '' && env.RELEASE_ON == 'push'
         env:
           SMOKE_CHECK_SCRIPT: ${{ inputs.smoke-check-script }}
         run: SMOKE_CHECK_HELPERS=$NUWA_HOST_SCRIPTS/smoke-check-helpers.sh "./$SMOKE_CHECK_SCRIPT"

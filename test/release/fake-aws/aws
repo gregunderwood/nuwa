@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Stands in for S3 and SSM: `aws s3 cp` copies between local files and $FAKE_S3, and every parameter reads as secret-for-<name>.
+# Stands in for S3, SSM and ECR: `aws s3 cp` copies between local files and $FAKE_S3, every parameter reads as
+# secret-for-<name>, and ECR holds the <repository>:<tag> lines of $FAKE_ECR_IMAGES.
 set -euo pipefail
 
 to_local_path() {
@@ -20,8 +21,24 @@ read_parameter() {
   done
 }
 
+# Like the real CLI with --query 'images[].imageId.imageTag', a missing image prints nothing.
+find_image_tag() {
+  local repository='' image_tag=''
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --repository-name) repository=$2 ;;
+      --image-ids) image_tag=${2#imageTag=} ;;
+    esac
+    shift
+  done
+  if grep -qxF "$repository:$image_tag" "${FAKE_ECR_IMAGES:-/dev/null}"; then
+    echo "$image_tag"
+  fi
+}
+
 case "$1 $2" in
   's3 cp') copy_object "$3" "$4" ;;
   'ssm get-parameter') read_parameter "$@" ;;
+  'ecr batch-get-image') find_image_tag "$@" ;;
   *) echo "fake aws: unsupported: $*" >&2 && exit 1 ;;
 esac

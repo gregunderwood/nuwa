@@ -84,13 +84,6 @@ install_backups() {
   systemctl enable --now "$APP_NAME-backup.timer"
 }
 
-render_unit() {
-  sed -e "s|@APP_NAME@|$APP_NAME|g" \
-    -e "s|@APP_DIRECTORY@|$APP_DIRECTORY|g" \
-    -e "s|@HOST_CONFIG_DIRECTORY@|$HOST_CONFIG_DIRECTORY|g" \
-    -e "s|@BACKUP_SCHEDULE@|$BACKUP_SCHEDULE|g" "$1"
-}
-
 # A Caddy reload validates the new Caddyfile first and keeps serving the old one if it is invalid.
 run_after_release_command() {
   [ -n "$AFTER_RELEASE_COMMAND" ] || return 0

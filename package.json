@@ -13,7 +13,8 @@
     "dist",
     "!dist/**/*.spec.*",
     "host",
-    "templates"
+    "templates",
+    "templates-release-on-request"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
@@ -22,7 +23,7 @@
     "lint": "eslint . && prettier --check .",
     "lint:shell": "shellcheck -x host/*.sh scripts/*.sh test/*/*.sh test/*/fake-aws/aws test/release/fake-host/* test/release/migrate.sh templates/deploy/*.sh",
     "test": "vitest run",
-    "test:host": "test/release/run-release-tests.sh && test/deploy/run-deploy-test.sh",
+    "test:host": "test/release/run-release-tests.sh && test/release/run-release-request-tests.sh && test/deploy/run-deploy-test.sh",
     "synth": "cd example && cdk synth --strict --quiet --no-lookups",
     "compare-with-wayfinder": "scripts/compare-with-wayfinder.sh"
   },
@@ -33,12 +34,14 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.8.0",
+    "@types/js-yaml": "^4.0.9",
     "@types/node": "^22.0.0",
     "aws-cdk": "2.1146.1",
     "aws-cdk-lib": "2.275.0",
     "cdk-nag": "3.0.2",
     "constructs": "10.8.1",
     "eslint": "^9.8.0",
+    "js-yaml": "^4.3.3",
     "prettier": "^3.3.0",
     "tsx": "^4.23.15",
     "typescript": "~5.9.2",
