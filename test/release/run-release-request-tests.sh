@@ -15,7 +15,9 @@ unhealthy_version=v1.2.0
 version_missing_from_ecr=v1.3.0
 version_never_staged=v2.0.0
 version_with_new_service=v1.4.0
+unhealthy_version_with_new_service=v1.5.0
 release_images='app=Dockerfile worker=Dockerfile'
+images_with_search="$release_images search=Dockerfile"
 container_request_dir=/run/nuwa/release-request
 container_status_dir=/run/nuwa/release-status
 
@@ -40,7 +42,10 @@ request_dir=$DATA_DIRECTORY/release-request
 status_file=$DATA_DIRECTORY/release-status/status.json
 status_history=$DATA_DIRECTORY/release-status/history.jsonl
 handler_log=$scratch_dir/handler.log
-all_cases=(releases-a-requested-version refuses-bad-requests rolls-back-an-unhealthy-release reports-a-failed-release)
+all_cases=(
+  releases-a-requested-version refuses-bad-requests rolls-back-an-unhealthy-release reports-a-failed-release
+  rolls-back-a-release-that-adds-a-service rolls-back-to-a-release-with-more-services
+)
 
 main() {
   trap clean_up EXIT
@@ -58,7 +63,7 @@ main() {
 
 it_releases_a_requested_version() {
   echo "The newest staged version, $version_with_new_service, adds a search service; $next_version has none"
-  expect_line "$APP_DIRECTORY/host/nuwa.env" "IMAGES=$release_images search=Dockerfile"
+  expect_line "$APP_DIRECTORY/host/nuwa.env" "IMAGES=$images_with_search"
   ask_from_the_app_container "$next_version"
   release_in_the_background
   wait_for_state releasing
@@ -146,6 +151,36 @@ it_reports_a_failed_release() {
   expect_running_image app "$registry/release/app:$next_version"
 }
 
+it_rolls_back_a_release_that_adds_a_service() {
+  echo "$unhealthy_version_with_new_service adds a search service and never becomes healthy"
+  ask_from_the_app_container "$unhealthy_version_with_new_service"
+  handle_requests
+  expect_status rolled-back "$unhealthy_version_with_new_service" "$first_version" \
+    "The release never became healthy. $first_version is serving again."
+  expect_running_image app "$registry/release/app:$first_version"
+  expect_compose_file_of "$first_version"
+  expect_no_service search
+  expect_no_line "$APP_DIRECTORY/.env" SEARCH_IMAGE
+  expect_applied_migrations '001_create_notes'
+}
+
+it_rolls_back_to_a_release_with_more_services() {
+  ask_from_the_app_container "$version_with_new_service"
+  handle_requests
+  expect_status released "$version_with_new_service" "$first_version" "$version_with_new_service is serving."
+  expect_running_image search "$registry/release/search:$version_with_new_service"
+
+  echo "$unhealthy_version has no search service and never becomes healthy"
+  ask_from_the_app_container "$unhealthy_version"
+  handle_requests
+  expect_status rolled-back "$unhealthy_version" "$version_with_new_service" \
+    "The release never became healthy. $version_with_new_service is serving again."
+  expect_running_image app "$registry/release/app:$version_with_new_service"
+  expect_running_image search "$registry/release/search:$version_with_new_service"
+  expect_compose_file_of "$version_with_new_service"
+  expect_applied_migrations '001_create_notes 002_add_note_body'
+}
+
 build_the_versions() {
   build_image v1 '001_create_notes'
   build_image v2 '001_create_notes 002_add_note_body'
@@ -154,8 +189,14 @@ build_the_versions() {
   tag_version "$next_version" v2
   tag_version "$unhealthy_version" unhealthy
   tag_version "$version_missing_from_ecr" v2
+  tag_version "$version_with_new_service" v2
+  tag_version "$unhealthy_version_with_new_service" unhealthy
   for version in "$first_version" "$next_version" "$unhealthy_version"; do
     printf 'release/app:%s\nrelease/worker:%s\n' "$version" "$version" >>"$FAKE_ECR_IMAGES"
+  done
+  for version in "$version_with_new_service" "$unhealthy_version_with_new_service"; do
+    docker tag "$test_image_name:v1" "$registry/release/search:$version"
+    printf 'release/app:%s\nrelease/worker:%s\nrelease/search:%s\n' "$version" "$version" "$version" >>"$FAKE_ECR_IMAGES"
   done
 }
 
@@ -173,7 +214,9 @@ start_a_fresh_host() {
   for version in "$first_version" "$next_version" "$unhealthy_version" "$version_missing_from_ecr"; do
     stage "$version" "$release_images" docker-compose.yml
   done
-  stage "$version_with_new_service" "$release_images search=Dockerfile" 'docker-compose.yml search.env'
+  for version in "$version_with_new_service" "$unhealthy_version_with_new_service"; do
+    stage "$version" "$images_with_search" 'docker-compose.yml search.env'
+  done
   expect_line "$SYSTEMD_DIRECTORY/release-release-request.path" "PathExists=$request_dir/version"
   expect_line "$SYSTEMD_DIRECTORY/release-release-request.service" \
     "ExecStart=$APP_DIRECTORY/host/handle-release-request.sh"
@@ -192,6 +235,7 @@ stage() {
     if [ -f "$test_dir/$release_file" ]; then cp "$test_dir/$release_file" "$incoming/"; else touch "$incoming/$release_file"; fi
   done
   mark_the_compose_file "$incoming/docker-compose.yml" "$version"
+  [[ " $images " != *' search='* ]] || add_the_search_service "$incoming/docker-compose.yml"
   cp -R "$nuwa_root/host" "$incoming/host"
   resolve_release_config "$images" "$release_files" >"$incoming/host/nuwa.env"
   "$incoming/host/stage-release.sh" "$version" "$registry" >/dev/null
@@ -200,6 +244,20 @@ stage() {
 # The app container's environment then names the version whose compose file started it.
 mark_the_compose_file() {
   sed -i "0,/^    environment:/s//    environment:\n      COMPOSE_FILE_OF: $2/" "$1"
+}
+
+add_the_search_service() {
+  cat >>"$1" <<'SEARCH'
+
+  search:
+    image: ${SEARCH_IMAGE:?set SEARCH_IMAGE}
+    init: true
+    healthcheck:
+      test: ['CMD', 'test', '-f', '/tmp/healthy']
+      interval: 2s
+      timeout: 2s
+      retries: 3
+SEARCH
 }
 
 resolve_release_config() {
@@ -274,6 +332,15 @@ expect_running_image() {
     fail "$service is not running $expected_image"
 }
 
+expect_no_service() {
+  [ -z "$(docker ps -q --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME" \
+    --filter "label=com.docker.compose.service=$1")" ] || fail "the $1 service is still running"
+}
+
+expect_no_line() {
+  ! grep -q "^$2=" "$1" || fail "$1 still sets $2"
+}
+
 expect_compose_file_of() {
   expect_line "$APP_DIRECTORY/docker-compose.yml" "      COMPOSE_FILE_OF: $1"
   docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(compose ps -q app)" |
@@ -299,8 +366,10 @@ compose() {
 clean_up() {
   compose down --volumes --remove-orphans >/dev/null 2>&1 || true
   local version
-  for version in "$first_version" "$next_version" "$unhealthy_version" "$version_missing_from_ecr"; do
-    docker image rm "$registry/release/app:$version" "$registry/release/worker:$version" >/dev/null 2>&1 || true
+  for version in "$first_version" "$next_version" "$unhealthy_version" "$version_missing_from_ecr" \
+    "$version_with_new_service" "$unhealthy_version_with_new_service"; do
+    docker image rm "$registry/release/app:$version" "$registry/release/worker:$version" \
+      "$registry/release/search:$version" >/dev/null 2>&1 || true
   done
   rm -rf "$scratch_dir"
 }

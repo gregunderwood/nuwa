@@ -212,8 +212,9 @@ upgraded first never goes out by itself.
   `<app>-release-request.path`, runs `handle-release-request.sh`, which takes the request, checks it
   and runs the usual release: backup, migrations, health check, and rollback on failure. Each
   version is released with the `nuwa.env` and release files it was staged with, so staging a newer
-  one never changes how another is released. A rollback puts the previous version's release files
-  back and restarts its containers under them.
+  one never changes how another is released. When a release fails, the previous version is
+  released again with its own `nuwa.env`, release files, services and `.env`, so a rollback works
+  even when the two versions run different services.
 - **It reports in a status file** at `/run/nuwa/release-status/status.json`, read-only to the app:
 
   ```json

@@ -114,26 +114,44 @@ release() {
   write_status releasing "$version" "$previous_version" "Backing up, migrating and starting $version."
   unfinished_release=("$version" "$previous_version")
   in_release "$version" install_release_files "$version"
-  if NUWA_CONFIG=$(release_config_file "$version") "$host_directory/activate-release.sh" "$version" "$registry" 2>&1 |
-    tee "$activation_log"; then
+  if activate "$version" "$registry" "$previous_version" 2>&1 | tee "$activation_log"; then
     finish_release released "$version" "$previous_version" "$version is serving."
     return
   fi
-  recover_from_failed_release "$version" "$previous_version"
+  recover_from_failed_release "$version" "$previous_version" "$registry"
+}
+
+activate() {
+  local version=$1 registry=$2 previous_version=$3 previous_config=''
+  [ -z "$previous_version" ] || previous_config=$(release_config_file "$previous_version")
+  NUWA_CONFIG=$(release_config_file "$version") PREVIOUS_NUWA_CONFIG=$previous_config \
+    "$host_directory/activate-release.sh" "$version" "$registry"
 }
 
 recover_from_failed_release() {
-  local version=$1 previous_version=$2
-  if ! is_rolled_back_to "$previous_version"; then
-    finish_release failed "$version" "$previous_version" "$(why_it_failed) $(rollback_problem)"
-  elif ! in_release "$previous_version" reinstate_release "$previous_version"; then
+  local version=$1 previous_version=$2 registry=$3 failure rollback_problem
+  failure=$(why_it_failed)
+  rollback_problem=$(grep -m 1 '^ROLLBACK INCOMPLETE' "$activation_log" || true)
+  if [ -z "$previous_version" ]; then
+    finish_release failed "$version" "$previous_version" "$failure ${rollback_problem:-Nothing was released.}"
+  elif ! release_again "$previous_version" "$registry"; then
     finish_release failed "$version" "$previous_version" \
-      "$(why_it_failed) $previous_version's release files are back, but its containers never became healthy."
+      "$failure $previous_version never became healthy again under its own release files. See journalctl -u $APP_NAME-release-request."
+  elif [ -n "$rollback_problem" ]; then
+    finish_release failed "$version" "$previous_version" "$failure $previous_version is serving again, but $rollback_problem"
   elif is_pull_failure; then
-    finish_release failed "$version" "$previous_version" "$(why_it_failed) $previous_version keeps serving."
+    finish_release failed "$version" "$previous_version" "$failure $previous_version keeps serving."
   else
-    finish_release rolled-back "$version" "$previous_version" "$(why_it_failed) $previous_version is serving again."
+    finish_release rolled-back "$version" "$previous_version" "$failure $previous_version is serving again."
   fi
+}
+
+# The failed version's files, services and .env are on disk, so the previous version is released again under its own.
+release_again() {
+  local previous_version=$1 registry=$2
+  [ ! -f "releases/$previous_version/registry" ] || registry=$(<"releases/$previous_version/registry")
+  in_release "$previous_version" install_release_files "$previous_version" &&
+    NUWA_CONFIG=$(release_config_file "$previous_version") "$host_directory/activate-release.sh" "$previous_version" "$registry"
 }
 
 finish_release() {
@@ -154,18 +172,6 @@ install_release_files() {
   (cd "releases/$1" && cp -R --parents $RELEASE_FILES "$APP_DIRECTORY/")
 }
 
-# The rollback started the previous images under the failed version's files, so they restart under their own.
-reinstate_release() {
-  install_release_files "$1" &&
-    sed -i "s|^COMPOSE_FILE=.*|COMPOSE_FILE=$COMPOSE_FILES|" .env &&
-    docker compose up -d --wait --wait-timeout "$HEALTHY_TIMEOUT_SECONDS" --remove-orphans &&
-    { [ -z "$AFTER_RELEASE_COMMAND" ] || bash -c "$AFTER_RELEASE_COMMAND"; }
-}
-
-is_rolled_back_to() {
-  [ -n "$1" ] && [ "$(current_version)" = "$1" ] && ! grep -q '^ROLLBACK INCOMPLETE' "$activation_log"
-}
-
 is_pull_failure() {
   grep -q '^Could not pull' "$activation_log"
 }
@@ -180,10 +186,6 @@ why_it_failed() {
   else
     echo "The release failed: $(tail -n 1 "$activation_log")"
   fi
-}
-
-rollback_problem() {
-  grep -m 1 '^ROLLBACK INCOMPLETE' "$activation_log" || echo "See journalctl -u $APP_NAME-release-request."
 }
 
 serving() {

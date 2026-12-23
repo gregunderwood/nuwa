@@ -21,7 +21,7 @@ main() {
   if has_database; then
     install_backups
   fi
-  if [ -n "$previous_tag" ] && [ "$previous_tag" != "$image_tag" ]; then
+  if [ -n "$previous_tag" ] && [ "$previous_tag" != "$image_tag" ] && has_same_services_as_previous_release; then
     mapfile -t previous_images < <(image_references "$previous_tag")
   fi
 
@@ -49,6 +49,13 @@ read_secrets() {
       --name "$SECRET_PARAMETER_PATH/${secret#*=}" \
       --with-decryption --query Parameter.Value --output text)
   done
+}
+
+# A previous version with other services cannot start under this version's compose files, so the request handler
+# releases it again under its own instead.
+has_same_services_as_previous_release() {
+  [ -n "${PREVIOUS_NUWA_CONFIG:-}" ] || return 0
+  [ "$(image_services)" = "$(load_release_config "$PREVIOUS_NUWA_CONFIG" && image_services)" ]
 }
 
 image_references() {
