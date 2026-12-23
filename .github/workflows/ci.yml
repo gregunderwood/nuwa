@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
 
 permissions:
@@ -18,6 +19,10 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      - run: scripts/check-version.sh "${GITHUB_REF_NAME}"
+        if: github.ref_type == 'tag'
+      - run: scripts/check-version.sh
+        if: github.ref_type != 'tag'
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run lint:shell
