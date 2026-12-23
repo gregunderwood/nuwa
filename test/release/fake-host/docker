@@ -1,7 +1,15 @@
 #!/usr/bin/env bash
 # The test images exist only locally, so pulling them and pruning them are skipped; everything else is real Docker.
+# Every pull fails while FAKE_ECR_UNREACHABLE is set.
 set -euo pipefail
 case "$*" in
-  'compose pull'* | 'image prune'*) exit 0 ;;
+  'compose pull'*)
+    if [ -n "${FAKE_ECR_UNREACHABLE:-}" ]; then
+      echo "fake docker: ECR is out of reach" >&2
+      exit 1
+    fi
+    exit 0
+    ;;
+  'image prune'*) exit 0 ;;
   *) exec "$REAL_DOCKER" "$@" ;;
 esac

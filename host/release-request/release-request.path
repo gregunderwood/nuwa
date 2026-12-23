@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch for a @APP_NAME@ version its app asks to release
+
+[Path]
+PathExists=@RELEASE_REQUEST_DIRECTORY@/version
+Unit=@APP_NAME@-release-request.service
+
+[Install]
+WantedBy=paths.target

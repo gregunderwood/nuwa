@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Usage: deploy-to-host.sh, from the app's checkout, with REGISTRY, IMAGE_TAG (a git SHA),
-# deploy-role credentials, and NUWA_CONFIG naming the app's nuwa.env.
+# Usage: deploy-to-host.sh, from the app's checkout, with REGISTRY, IMAGE_TAG, deploy-role credentials, and
+# NUWA_CONFIG naming the app's nuwa.env. Releases IMAGE_TAG, or with RELEASE_ON=request stages it for the app to ask for.
 set -euo pipefail
 host_directory=$(dirname "$(readlink -f "$0")")
 # shellcheck source=host/nuwa-config.sh
@@ -9,6 +9,10 @@ load_nuwa_config
 : "${REGISTRY:?}" "${IMAGE_TAG:?}" "${SITE_DOMAIN:?}" "${AWS_REGION:?}" "${IMAGES:?}"
 if has_database; then
   : "${BACKUP_BUCKET:?}" "${ALERTS_TOPIC_ARN:?}"
+fi
+if releases_on_request && ! is_release_version "$IMAGE_TAG"; then
+  echo "An app that releases on request stages versions such as v1.2.3, not $IMAGE_TAG." >&2
+  exit 1
 fi
 
 ssm_execution_timeout_seconds=900
@@ -19,7 +23,11 @@ main() {
   local instance public_ip release_bundle command_id status
   read -r instance public_ip < <(find_running_host)
   [ -n "${instance:-}" ] || { echo "no running host tagged $HOST_TAG_KEY=$HOST_TAG_VALUE"; exit 1; }
-  echo "Deploying $IMAGE_TAG to $instance ($public_ip)"
+  if releases_on_request; then
+    echo "Staging $IMAGE_TAG on $instance ($public_ip); it goes live when the app asks for it"
+  else
+    echo "Deploying $IMAGE_TAG to $instance ($public_ip)"
+  fi
 
   release_bundle=$(build_release_bundle)
   command_id=$(send_release_command "$instance" "$release_bundle")
@@ -44,28 +52,49 @@ build_release_bundle() {
   # shellcheck disable=SC2086 # RELEASE_FILES is a space-separated list of paths.
   cp -R --parents $RELEASE_FILES "$staging_dir/"
   mkdir -p "$staging_dir/host"
-  cp -R "$host_directory"/*.sh "$host_directory/systemd" "$staging_dir/host/"
+  cp -R "$host_directory"/*.sh "$host_directory/systemd" "$host_directory/release-request" "$staging_dir/host/"
   print_nuwa_config >"$staging_dir/host/nuwa.env"
   chmod 0755 "$staging_dir"
   tar czf - -C "$staging_dir" . | base64 -w0
   rm -rf "$staging_dir"
 }
 
-send_release_command() {
-  local instance=$1 release_bundle=$2 remote_script
-  remote_script=$(
-    cat <<SCRIPT
+release_script() {
+  local release_bundle=$1
+  cat <<SCRIPT
 set -euo pipefail
 mkdir -p '$APP_DIRECTORY' && cd '$APP_DIRECTORY'
 rm -rf host
 echo '$release_bundle' | base64 -d | tar xzf -
 host/activate-release.sh '$IMAGE_TAG' '$REGISTRY'
 SCRIPT
-  )
+}
+
+# Each version unpacks into releases/<version>, which stage-release.sh records and the app may later ask for.
+stage_script() {
+  local release_bundle=$1 staged_release=releases/$IMAGE_TAG
+  cat <<SCRIPT
+set -euo pipefail
+mkdir -p '$APP_DIRECTORY/releases' && cd '$APP_DIRECTORY'
+rm -rf '$staged_release.incoming' && mkdir '$staged_release.incoming'
+echo '$release_bundle' | base64 -d | tar xzf - -C '$staged_release.incoming'
+'$staged_release.incoming/host/stage-release.sh' '$IMAGE_TAG' '$REGISTRY'
+SCRIPT
+}
+
+send_release_command() {
+  local instance=$1 release_bundle=$2 remote_script command_comment
+  if releases_on_request; then
+    remote_script=$(stage_script "$release_bundle")
+    command_comment="stage $IMAGE_TAG"
+  else
+    remote_script=$(release_script "$release_bundle")
+    command_comment="deploy $IMAGE_TAG"
+  fi
   aws ssm send-command \
     --instance-ids "$instance" \
     --document-name AWS-RunShellScript \
-    --comment "deploy $IMAGE_TAG" \
+    --comment "$command_comment" \
     --parameters "$(jq -n --arg script "$remote_script" --arg timeout "$ssm_execution_timeout_seconds" \
       '{commands: [$script], executionTimeout: [$timeout]}')" \
     --query Command.CommandId --output text

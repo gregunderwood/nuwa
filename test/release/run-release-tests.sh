@@ -5,7 +5,9 @@ set -euo pipefail
 test_dir=$(dirname "$(readlink -f "$0")")
 nuwa_root=$(dirname "$(dirname "$test_dir")")
 release_script=$nuwa_root/host/release.sh
-image_name=nuwa-release-test
+# shellcheck source=test/release/test-helpers.sh
+. "$test_dir/test-helpers.sh"
+image_name=$test_image_name
 
 scratch_dir=$(mktemp -d)
 export NUWA_CONFIG=$test_dir/nuwa.env
@@ -151,10 +153,6 @@ activate() {
     "$nuwa_root/host/activate-release.sh" "$1" "$registry"
 }
 
-expect_line() {
-  grep -qxF "$2" "$1" || fail "$1 lacks the line: $2"
-}
-
 expect_running_image() {
   local service=$1 expected_image=$2 container
   container=$(cd "$activation_dir/app" && COMPOSE_PROJECT_NAME=$activation_project docker compose ps -q "$service")
@@ -164,12 +162,6 @@ expect_running_image() {
 
 count_backups() {
   find "$FAKE_S3/test-backups/postgres" -name '*.dump' | wc -l
-}
-
-build_image() {
-  local tag=$1 migrations=$2 is_healthy=${3:-true}
-  docker build --quiet --tag "$image_name:$tag" \
-    --build-arg MIGRATIONS="$migrations" --build-arg IS_HEALTHY="$is_healthy" . >/dev/null
 }
 
 expect_release_to_fail() {
@@ -193,11 +185,6 @@ expect_applied_migrations() {
 
 query_database() {
   APP_IMAGE=unused docker compose exec -T postgres psql -U release -d "$1" -tAc "$2"
-}
-
-fail() {
-  echo "FAILED: $1" >&2
-  exit 1
 }
 
 clean_up() {

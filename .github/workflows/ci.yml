@@ -49,3 +49,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: npm run test:host
+
+  gate:
+    if: always()
+    needs: [check, host-scripts, wayfinder-compatibility]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail unless every gated job succeeded
+        env:
+          GATED_JOB_RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in $GATED_JOB_RESULTS; do
+            [ "$result" = "success" ] || exit 1
+          done

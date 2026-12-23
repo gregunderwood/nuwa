@@ -164,6 +164,9 @@ environment wins over the file, which is how CI points a script at a scratch dir
 | `HEALTHY_TIMEOUT_SECONDS`                                             | `180`                                                    | How long a release may take to become healthy                                           |
 | `AFTER_RELEASE_COMMAND`                                               | `caddy reload`                                           | Run after a healthy release; a reload keeps the old Caddyfile if the new one is invalid |
 | `HOST_CONFIG_DIRECTORY`, `SYSTEMD_DIRECTORY`                          | `/etc/<app>`, `/etc/systemd/system`                      | Where the host keeps `backup.env` and the rendered backup units                         |
+| `RELEASE_ON`                                                          | `push`                                                   | `push` releases every build; `request` builds versions the app releases when it asks    |
+| `RELEASE_REQUEST_DIRECTORY`, `RELEASE_STATUS_DIRECTORY`               | `<data>/release-request`, `<data>/release-status`        | Where the app writes a request and reads its status; see [below](#releasing-on-request) |
+| `RELEASE_REQUESTER_UID`                                               | `1000`                                                   | The user the app's container runs as, and the only one who may write a request          |
 
 ### The deploy workflow
 
@@ -178,7 +181,7 @@ jobs:
 ```
 
 The caller grants `id-token: write` and sets its own `concurrency`. The inputs are `config-file`
-(`deploy/nuwa.env`), `sha`, `environment` (`production`), `environment-url`, `aws-role-arn`
+(`deploy/nuwa.env`), `sha`, `version` (see [Releasing on request](#releasing-on-request)), `environment` (`production`), `environment-url`, `aws-role-arn`
 (defaulting to the environment's `AWS_DEPLOY_ROLE_ARN` variable), `aws-region`, `images`,
 `host-tag` and `app-dir` (each overriding `nuwa.env`), `build-context` (`.`),
 `smoke-check-script`, `package-dir` (where the app's `package.json` pins nuwa, `.`) and
@@ -193,6 +196,70 @@ writes `.env` from SSM, installs the backup timer, pulls, and runs `release.sh` 
 after-release command. Last, the smoke check runs with `SITE_DOMAIN`, `HOST_PUBLIC_IP` and
 `SMOKE_CHECK_HELPERS`: a file of `fetch_from_host`, `expect_status` and `expect_header`, which pin
 the domain to the host's IP.
+
+## Releasing on request
+
+An app with `RELEASE_ON=request` publishes versions, and its owner chooses when one goes live from
+the app's own screen, so a merge never changes production and a release that needs something else
+upgraded first never goes out by itself.
+
+- **A version tag builds and stages.** Pushing a tag such as `v1.2.3` runs the same workflow, which
+  builds the images tagged `v1.2.3` and sends the release files and host scripts to the host as
+  `releases/v1.2.3`, without releasing anything. A version is `v` (optional), three numbers, and an
+  optional `-suffix`; nothing else builds, so a push to `main` fails rather than going live.
+- **The app asks by writing one line.** The web service writes the version to
+  `/run/nuwa/release-request/version.next` and renames it to `version`. A systemd path unit,
+  `<app>-release-request.path`, runs `handle-release-request.sh`, which takes the request, checks it
+  and runs the usual release: backup, migrations, health check, and rollback on failure. Each
+  version is released with the `nuwa.env` and release files it was staged with, so staging a newer
+  one never changes how another is released. When a release fails, the previous version is
+  released again with its own `nuwa.env`, release files, services and `.env`, so a rollback works
+  even when the two versions run different services.
+- **It reports in a status file** at `/run/nuwa/release-status/status.json`, read-only to the app:
+
+  ```json
+  {
+    "requested": "v1.2.3",
+    "previous": "v1.2.2",
+    "state": "released",
+    "reason": "v1.2.3 is serving.",
+    "updatedAt": "2026-12-22T23:35:43Z"
+  }
+  ```
+
+  `state` moves to `releasing`, then to `released`, `rolled-back`, `refused` or `failed`, and
+  `history.jsonl` beside it keeps the last 50. A request is refused, with the running version left
+  alone, unless it is one line naming a version that was staged on this host and whose images are
+  all in ECR. A request written while a release runs waits for it.
+
+- **The app decides who may ask.** nuwa checks only the request's form; access control is the app's.
+
+To set an app up this way, copy these starter files before the usual ones, so their `deploy.yml`
+wins, then add three lines to `deploy/nuwa.env`:
+
+```bash
+cp -r --update=none node_modules/nuwa/templates-release-on-request/. .
+cp -r --update=none node_modules/nuwa/templates/. .
+```
+
+```bash
+RELEASE_ON=request
+COMPOSE_FILES=docker-compose.yml:docker-compose.production.yml:docker-compose.release-requests.yml
+RELEASE_FILES=docker-compose.yml docker-compose.production.yml docker-compose.release-requests.yml caddy
+```
+
+Releasing on request needs nuwa v0.2.0 or later. The starter `deploy.yml` calls nuwa's workflow at
+`v0.2.0`, and the app's `package.json` must pin the same version, since the host scripts come from it.
+
+`docker-compose.release-requests.yml` mounts the two folders into the web service, and nothing else
+of the host, and runs it as `RELEASE_REQUESTER_UID`. The `production` environment must also accept
+the version tags: add a deployment tag rule for `v*` beside `main`.
+
+The first version has no app running to ask for it, so release it from a shell on the host:
+
+```bash
+sudo sh -c 'cd /var/lib/<app>/release-request && echo v1.0.0 >version.next && mv version.next version'
+```
 
 ## Extension points
 

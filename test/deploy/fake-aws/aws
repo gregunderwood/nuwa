@@ -1,6 +1,22 @@
 #!/usr/bin/env bash
-# Stands in for EC2 and SSM: finds one host, records the command sent to it, and reports success.
+# Stands in for EC2, SSM and ECR: finds one host, records the command sent to it, reports success, and holds the
+# <repository>:<tag> images listed in $FAKE_AWS_DIR/ecr-images.
 set -euo pipefail
+
+describe_image() {
+  local repository='' image_tag=''
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --repository-name) repository=$2 ;;
+      --image-ids) image_tag=${2#imageTag=} ;;
+    esac
+    shift
+  done
+  grep -qxF "$repository:$image_tag" "$FAKE_AWS_DIR/ecr-images" 2>/dev/null && return 0
+  echo "An error occurred (ImageNotFoundException) when calling the DescribeImages operation" >&2
+  exit 254
+}
+
 case "$1 $2" in
   'ec2 describe-instances') echo "$*" >"$FAKE_AWS_DIR/describe-instances.args" && printf 'i-0123456789abcdef0\t203.0.113.10\n' ;;
   'ssm send-command')
@@ -11,5 +27,6 @@ case "$1 $2" in
     echo fake-command-id
     ;;
   'ssm get-command-invocation') echo Success ;;
+  'ecr describe-images') describe_image "$@" ;;
   *) echo "fake aws: unsupported: $*" >&2 && exit 1 ;;
 esac

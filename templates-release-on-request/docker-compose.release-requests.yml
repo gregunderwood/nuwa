@@ -1,0 +1,10 @@
+# The web service asks nuwa for a release and reads how it went; no other service sees either folder.
+services:
+  web:
+    # The owner of the request folder, RELEASE_REQUESTER_UID in nuwa.env.
+    user: '1000'
+    volumes:
+      # Write one line naming a version to version.next, then rename it to version.
+      - /var/lib/myapp/release-request:/run/nuwa/release-request
+      # status.json holds the latest request's state; history.jsonl the ones before it.
+      - /var/lib/myapp/release-status:/run/nuwa/release-status:ro

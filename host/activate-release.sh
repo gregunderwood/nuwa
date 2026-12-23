@@ -9,6 +9,7 @@ load_nuwa_config
 image_tag=${1:?image tag}
 registry=${2:?registry}
 mapfile -t services < <(image_services)
+previous_env=.env.previous
 declare -A secret_values
 
 main() {
@@ -21,17 +22,23 @@ main() {
   if has_database; then
     install_backups
   fi
-  if [ -n "$previous_tag" ] && [ "$previous_tag" != "$image_tag" ]; then
+  if [ -n "$previous_tag" ] && [ "$previous_tag" != "$image_tag" ] && has_same_services_as_previous_release; then
     mapfile -t previous_images < <(image_references "$previous_tag")
   fi
 
+  keep_previous_env
   write_env "$image_tag"
-  docker compose pull --quiet
-  # A failed release restores the previous tag, whose images are still local because pruning runs only after success.
-  if ! "$host_directory/release.sh" "pre-deploy-$image_tag" "${previous_images[@]}"; then
-    [ ${#previous_images[@]} -eq 0 ] || write_env "$previous_tag"
+  if ! docker compose pull --quiet; then
+    echo "Could not pull the $image_tag images; the current release keeps serving."
+    put_back_previous_env
     exit 1
   fi
+  # A failed release restores the previous tag, whose images are still local because pruning runs only after success.
+  if ! "$host_directory/release.sh" "pre-deploy-$image_tag" "${previous_images[@]}"; then
+    put_back_previous_env
+    exit 1
+  fi
+  rm -f "$previous_env"
   run_after_release_command
   docker image prune -af >/dev/null
   docker compose ps --format '{{.Service}}: {{.Status}}'
@@ -45,6 +52,13 @@ read_secrets() {
       --name "$SECRET_PARAMETER_PATH/${secret#*=}" \
       --with-decryption --query Parameter.Value --output text)
   done
+}
+
+# A previous version with other services cannot start under this version's compose files, so the request handler
+# releases it again under its own instead.
+has_same_services_as_previous_release() {
+  [ -n "${PREVIOUS_NUWA_CONFIG:-}" ] || return 0
+  [ "$(image_services)" = "$(load_release_config "$PREVIOUS_NUWA_CONFIG" && image_services)" ]
 }
 
 image_references() {
@@ -72,6 +86,21 @@ write_env() {
   )
 }
 
+# The previous release may have other services or compose files, so its .env goes back exactly as it was.
+keep_previous_env() {
+  rm -f "$previous_env"
+  [ ! -f .env ] || cp -p .env "$previous_env"
+}
+
+# .env names the release that is serving, so a first release that failed leaves none.
+put_back_previous_env() {
+  if [ -f "$previous_env" ]; then
+    mv -f "$previous_env" .env
+  else
+    rm -f .env
+  fi
+}
+
 install_backups() {
   mkdir -p "$HOST_CONFIG_DIRECTORY"
   (umask 077 && printf 'BACKUP_BUCKET=%s\nAWS_REGION=%s\nALERTS_TOPIC_ARN=%s\n' \
@@ -82,13 +111,6 @@ install_backups() {
   done
   systemctl daemon-reload
   systemctl enable --now "$APP_NAME-backup.timer"
-}
-
-render_unit() {
-  sed -e "s|@APP_NAME@|$APP_NAME|g" \
-    -e "s|@APP_DIRECTORY@|$APP_DIRECTORY|g" \
-    -e "s|@HOST_CONFIG_DIRECTORY@|$HOST_CONFIG_DIRECTORY|g" \
-    -e "s|@BACKUP_SCHEDULE@|$BACKUP_SCHEDULE|g" "$1"
 }
 
 # A Caddy reload validates the new Caddyfile first and keeps serving the old one if it is invalid.
