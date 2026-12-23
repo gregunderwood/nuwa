@@ -19,6 +19,12 @@ NUWA_CONFIG_KEYS=(
 release_version_pattern='^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$'
 release_version_max_length=64
 
+nuwa_keys_set_by_environment=()
+for nuwa_key in "${NUWA_CONFIG_KEYS[@]}"; do
+  [ -z "${!nuwa_key+set}" ] || nuwa_keys_set_by_environment+=("$nuwa_key")
+done
+unset nuwa_key
+
 # A variable already set in the environment wins over the file, so CI can point a script elsewhere.
 load_nuwa_config() {
   local config_file=${NUWA_CONFIG:-$host_directory/nuwa.env}
@@ -32,6 +38,23 @@ load_nuwa_config() {
   fill_in_defaults
   assert_migrations_can_be_reverted
   assert_known_release_trigger
+}
+
+# Each staged version carries its own nuwa.env, and a version is released with its own settings.
+load_release_config() {
+  local key
+  for key in "${NUWA_CONFIG_KEYS[@]}"; do
+    is_set_by_environment "$key" || unset "$key"
+  done
+  NUWA_CONFIG=$1 load_nuwa_config
+}
+
+is_set_by_environment() {
+  local key
+  for key in "${nuwa_keys_set_by_environment[@]}"; do
+    [ "$key" != "$1" ] || return 0
+  done
+  return 1
 }
 
 without_surrounding_quotes() {

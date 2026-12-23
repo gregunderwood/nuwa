@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   build:
-    uses: gregunderwood/nuwa/.github/workflows/deploy.yml@v0.1.0
+    uses: gregunderwood/nuwa/.github/workflows/deploy.yml@v0.2.0
     with:
       sha: ${{ inputs.version || github.sha }}
       version: ${{ inputs.version || github.ref_name }}

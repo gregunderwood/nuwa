@@ -13,6 +13,17 @@ interface ComposeFile {
 
 interface CallingWorkflow {
   readonly on: Readonly<Record<string, unknown>>;
+  readonly jobs: Readonly<
+    Record<string, { readonly with?: Readonly<Record<string, unknown>> }>
+  >;
+}
+
+interface ReusableWorkflow {
+  readonly on: {
+    readonly workflow_call: {
+      readonly inputs: Readonly<Record<string, unknown>>;
+    };
+  };
 }
 
 const RELEASE_REQUEST_MOUNT =
@@ -87,5 +98,19 @@ describe('the release-on-request templates', () => {
       'workflow_dispatch',
     ]);
     expect(workflow.on.push).toEqual({ tags: ['v*'] });
+  });
+
+  it("pass only inputs that nuwa's deploy workflow declares", () => {
+    const workflow = readYaml<CallingWorkflow>(
+      'templates-release-on-request/.github/workflows/deploy.yml',
+    );
+    const declaredInputs = Object.keys(
+      readYaml<ReusableWorkflow>('.github/workflows/deploy.yml').on
+        .workflow_call.inputs,
+    );
+    const passedInputs = Object.values(workflow.jobs).flatMap((job) =>
+      Object.keys(job.with ?? {}),
+    );
+    expect(declaredInputs).toEqual(expect.arrayContaining(passedInputs));
   });
 });

@@ -1,7 +1,18 @@
 #!/usr/bin/env bash
 # The test images exist only locally, so pulling them and pruning them are skipped; everything else is real Docker.
+# A pull of the release named by FAKE_UNPULLABLE_TAG fails, as when ECR is out of reach.
 set -euo pipefail
+is_unpullable_release() {
+  [ -n "${FAKE_UNPULLABLE_TAG:-}" ] && grep -qxF "IMAGE_TAG=$FAKE_UNPULLABLE_TAG" .env
+}
 case "$*" in
-  'compose pull'* | 'image prune'*) exit 0 ;;
+  'compose pull'*)
+    if is_unpullable_release; then
+      echo "fake docker: could not pull $FAKE_UNPULLABLE_TAG" >&2
+      exit 1
+    fi
+    exit 0
+    ;;
+  'image prune'*) exit 0 ;;
   *) exec "$REAL_DOCKER" "$@" ;;
 esac

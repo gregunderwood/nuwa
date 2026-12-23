@@ -14,10 +14,11 @@ next_version=v1.1.0
 unhealthy_version=v1.2.0
 version_missing_from_ecr=v1.3.0
 version_never_staged=v2.0.0
+version_with_new_service=v1.4.0
+release_images='app=Dockerfile worker=Dockerfile'
 container_request_dir=/run/nuwa/release-request
 container_status_dir=/run/nuwa/release-status
 
-export NUWA_CONFIG=$test_dir/nuwa.env
 export APP_DIRECTORY=$scratch_dir/app
 export DATA_DIRECTORY=$scratch_dir/data
 export HOST_CONFIG_DIRECTORY=$scratch_dir/etc
@@ -25,10 +26,7 @@ export SYSTEMD_DIRECTORY=$scratch_dir/systemd
 export RELEASE_ON=request
 export RELEASE_REQUESTER_UID
 RELEASE_REQUESTER_UID=$(id -u)
-export RELEASE_FILES=docker-compose.yml
-export COMPOSE_FILES=docker-compose.yml
 export COMPOSE_PROJECT_NAME=nuwa-release-request-test
-export IMAGES='app=Dockerfile worker=Dockerfile'
 export SITE_DOMAIN=release.example
 export ALERTS_TOPIC_ARN=arn:aws:sns:ca-central-1:111111111111:release-alerts
 export AFTER_RELEASE_COMMAND=true
@@ -42,7 +40,7 @@ request_dir=$DATA_DIRECTORY/release-request
 status_file=$DATA_DIRECTORY/release-status/status.json
 status_history=$DATA_DIRECTORY/release-status/history.jsonl
 handler_log=$scratch_dir/handler.log
-all_cases=(releases-a-requested-version refuses-bad-requests rolls-back-an-unhealthy-release)
+all_cases=(releases-a-requested-version refuses-bad-requests rolls-back-an-unhealthy-release reports-a-failed-release)
 
 main() {
   trap clean_up EXIT
@@ -59,6 +57,8 @@ main() {
 }
 
 it_releases_a_requested_version() {
+  echo "The newest staged version, $version_with_new_service, adds a search service; $next_version has none"
+  expect_line "$APP_DIRECTORY/host/nuwa.env" "IMAGES=$release_images search=Dockerfile"
   ask_from_the_app_container "$next_version"
   release_in_the_background
   wait_for_state releasing
@@ -69,6 +69,7 @@ it_releases_a_requested_version() {
   expect_status_entry released "$next_version" "$first_version"
   expect_status refused "$next_version" "$next_version" "$next_version is already released."
   expect_running_image app "$registry/release/app:$next_version"
+  expect_compose_file_of "$next_version"
   expect_applied_migrations '001_create_notes 002_add_note_body'
 }
 
@@ -114,8 +115,35 @@ it_rolls_back_an_unhealthy_release() {
   expect_status rolled-back "$unhealthy_version" "$first_version" \
     "The release never became healthy. $first_version is serving again."
   expect_running_image app "$registry/release/app:$first_version"
+  expect_compose_file_of "$first_version"
   expect_applied_migrations '001_create_notes'
   expect_line "$APP_DIRECTORY/.env" "IMAGE_TAG=$first_version"
+}
+
+it_reports_a_failed_release() {
+  echo "ECR will not hand over the $next_version images"
+  export FAKE_UNPULLABLE_TAG=$next_version
+  ask_from_the_app_container "$next_version"
+  handle_requests
+  expect_status failed "$next_version" "$first_version" "The images could not be pulled. $first_version keeps serving."
+  expect_line "$APP_DIRECTORY/.env" "IMAGE_TAG=$first_version"
+  unset FAKE_UNPULLABLE_TAG
+
+  echo "Asking for $next_version again once ECR hands it over"
+  ask_from_the_app_container "$next_version"
+  handle_requests
+  expect_status released "$next_version" "$first_version" "$next_version is serving."
+
+  echo "Losing $unhealthy_version's compose file from its staged release"
+  rm "$APP_DIRECTORY/releases/$unhealthy_version/docker-compose.yml"
+  ask_from_the_app_container "$unhealthy_version"
+  if "$APP_DIRECTORY/host/handle-release-request.sh" >"$handler_log" 2>&1; then
+    fail 'the handler went ahead without the release files'
+  fi
+  grep '^Release request:' "$handler_log"
+  expect_status failed "$unhealthy_version" "$next_version" \
+    'The release stopped unexpectedly. See journalctl -u release-release-request.'
+  expect_running_image app "$registry/release/app:$next_version"
 }
 
 build_the_versions() {
@@ -143,8 +171,9 @@ start_a_fresh_host() {
   mkdir -p "$APP_DIRECTORY/releases" "$DATA_DIRECTORY" "$HOST_CONFIG_DIRECTORY" "$SYSTEMD_DIRECTORY"
   local version
   for version in "$first_version" "$next_version" "$unhealthy_version" "$version_missing_from_ecr"; do
-    stage "$version"
+    stage "$version" "$release_images" docker-compose.yml
   done
+  stage "$version_with_new_service" "$release_images search=Dockerfile" 'docker-compose.yml search.env'
   expect_line "$SYSTEMD_DIRECTORY/release-release-request.path" "PathExists=$request_dir/version"
   expect_line "$SYSTEMD_DIRECTORY/release-release-request.service" \
     "ExecStart=$APP_DIRECTORY/host/handle-release-request.sh"
@@ -155,13 +184,28 @@ start_a_fresh_host() {
   expect_status released "$first_version" '' "$first_version is serving."
 }
 
-# What deploy-to-host.sh sends: the release files and nuwa's host scripts, unpacked beside the releases.
+# What deploy-to-host.sh sends: the release files, nuwa's host scripts and the version's resolved nuwa.env.
 stage() {
-  local incoming=$APP_DIRECTORY/releases/$1.incoming
+  local version=$1 images=$2 release_files=$3 incoming=$APP_DIRECTORY/releases/$1.incoming release_file
   mkdir -p "$incoming"
-  cp "$test_dir/docker-compose.yml" "$incoming/"
+  for release_file in $release_files; do
+    if [ -f "$test_dir/$release_file" ]; then cp "$test_dir/$release_file" "$incoming/"; else touch "$incoming/$release_file"; fi
+  done
+  mark_the_compose_file "$incoming/docker-compose.yml" "$version"
   cp -R "$nuwa_root/host" "$incoming/host"
-  "$incoming/host/stage-release.sh" "$1" "$registry" >/dev/null
+  resolve_release_config "$images" "$release_files" >"$incoming/host/nuwa.env"
+  "$incoming/host/stage-release.sh" "$version" "$registry" >/dev/null
+}
+
+# The app container's environment then names the version whose compose file started it.
+mark_the_compose_file() {
+  sed -i "0,/^    environment:/s//    environment:\n      COMPOSE_FILE_OF: $2/" "$1"
+}
+
+resolve_release_config() {
+  # shellcheck disable=SC2016 # The script is for the inner shell.
+  IMAGES=$1 RELEASE_FILES=$2 COMPOSE_FILES=docker-compose.yml NUWA_CONFIG=$test_dir/nuwa.env \
+    bash -c '. "$0/nuwa-config.sh" && load_nuwa_config && print_nuwa_config' "$nuwa_root/host"
 }
 
 # Like the compose template: the request folder writable, the status folder read-only, and nothing else of the host.
@@ -228,6 +272,12 @@ expect_running_image() {
   local service=$1 expected_image=$2
   [ "$(docker inspect --format '{{.Config.Image}}' "$(compose ps -q "$service")")" = "$expected_image" ] ||
     fail "$service is not running $expected_image"
+}
+
+expect_compose_file_of() {
+  expect_line "$APP_DIRECTORY/docker-compose.yml" "      COMPOSE_FILE_OF: $1"
+  docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(compose ps -q app)" |
+    grep -qxF "COMPOSE_FILE_OF=$1" || fail "the app container was not started by $1's compose file"
 }
 
 expect_applied_migrations() {

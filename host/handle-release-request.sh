@@ -7,7 +7,7 @@ host_directory=$(dirname "$(readlink -f "$0")")
 # shellcheck source=host/nuwa-config.sh
 . "$host_directory/nuwa-config.sh"
 load_nuwa_config
-mapfile -t services < <(image_services)
+installed_config=${NUWA_CONFIG:-$host_directory/nuwa.env}
 
 request_file=$RELEASE_REQUEST_DIRECTORY/version
 # Root-only, beside the request folder, so taking a request is a rename the app can no longer change.
@@ -17,7 +17,8 @@ status_history=$RELEASE_STATUS_DIRECTORY/history.jsonl
 status_history_entries=50
 request_max_bytes=128
 activation_log=$(mktemp)
-trap 'rm -rf "$activation_log" "$taken_request"' EXIT
+unfinished_release=()
+trap 'report_unfinished_release; rm -rf "$activation_log" "$taken_request"' EXIT
 
 main() {
   exec {release_lock}>"$DATA_DIRECTORY/release.lock"
@@ -50,7 +51,7 @@ handle_request() {
   fi
   local registry missing_images
   registry=$(<"releases/$version/registry")
-  if ! missing_images=$(services_missing_from_ecr "$version"); then
+  if ! missing_images=$(in_release "$version" services_missing_from_ecr "$version"); then
     write_status failed "$version" "$previous_version" "Could not ask ECR for the $version images; $(serving "$previous_version")."
     return
   fi
@@ -72,18 +73,35 @@ take_request() {
 
 # The app may have written anything, including a link to a host file, so only a small regular file is read.
 read_taken_request() {
-  local lines
+  local request lines LC_ALL=C
   [ -f "$taken_request" ] && [ ! -L "$taken_request" ] || return 1
-  [ "$(stat -c %s "$taken_request")" -le "$request_max_bytes" ] || return 1
-  mapfile -t lines <"$taken_request"
+  # The app can still hold the file open and grow it, so no more than one byte past the limit is read.
+  request=$(head -c "$((request_max_bytes + 1))" "$taken_request" && echo end)
+  request=${request%end}
+  [ "${#request}" -le "$request_max_bytes" ] || return 1
+  mapfile -t lines < <(printf '%s' "$request")
   [ "${#lines[@]}" -eq 1 ] && is_release_version "${lines[0]}" || return 1
   echo "${lines[0]}"
+}
+
+release_config_file() {
+  local staged_config=$APP_DIRECTORY/releases/$1/host/nuwa.env
+  if [ -f "$staged_config" ]; then echo "$staged_config"; else echo "$installed_config"; fi
+}
+
+in_release() {
+  local version=$1
+  shift
+  (
+    load_release_config "$(release_config_file "$version")"
+    "$@"
+  )
 }
 
 # The host may pull from the app's repositories, and BatchGetImage is part of a pull.
 services_missing_from_ecr() {
   local version=$1 service found_tag missing_services=()
-  for service in "${services[@]}"; do
+  for service in $(image_services); do
     found_tag=$(aws ecr batch-get-image --region "$AWS_REGION" --repository-name "$REPOSITORY_PREFIX/$service" \
       --image-ids imageTag="$version" --query 'images[].imageId.imageTag' --output text) || return 1
     [ "$found_tag" = "$version" ] || missing_services+=("$service")
@@ -94,17 +112,40 @@ services_missing_from_ecr() {
 release() {
   local version=$1 previous_version=$2 registry=$3
   write_status releasing "$version" "$previous_version" "Backing up, migrating and starting $version."
-  install_release_files "$version"
-  if "$host_directory/activate-release.sh" "$version" "$registry" 2>&1 | tee "$activation_log"; then
-    write_status released "$version" "$previous_version" "$version is serving."
+  unfinished_release=("$version" "$previous_version")
+  in_release "$version" install_release_files "$version"
+  if NUWA_CONFIG=$(release_config_file "$version") "$host_directory/activate-release.sh" "$version" "$registry" 2>&1 |
+    tee "$activation_log"; then
+    finish_release released "$version" "$previous_version" "$version is serving."
     return
   fi
-  [ -z "$previous_version" ] || install_release_files "$previous_version"
-  if is_rolled_back_to "$previous_version"; then
-    write_status rolled-back "$version" "$previous_version" "$(why_it_failed) $previous_version is serving again."
+  recover_from_failed_release "$version" "$previous_version"
+}
+
+recover_from_failed_release() {
+  local version=$1 previous_version=$2
+  if ! is_rolled_back_to "$previous_version"; then
+    finish_release failed "$version" "$previous_version" "$(why_it_failed) $(rollback_problem)"
+  elif ! in_release "$previous_version" reinstate_release "$previous_version"; then
+    finish_release failed "$version" "$previous_version" \
+      "$(why_it_failed) $previous_version's release files are back, but its containers never became healthy."
+  elif is_pull_failure; then
+    finish_release failed "$version" "$previous_version" "$(why_it_failed) $previous_version keeps serving."
   else
-    write_status failed "$version" "$previous_version" "$(why_it_failed) $(rollback_problem)"
+    finish_release rolled-back "$version" "$previous_version" "$(why_it_failed) $previous_version is serving again."
   fi
+}
+
+finish_release() {
+  write_status "$@"
+  unfinished_release=()
+}
+
+# Whatever stops the handler mid-release, the app must not be left waiting on "releasing".
+report_unfinished_release() {
+  [ ${#unfinished_release[@]} -gt 0 ] || return 0
+  write_status failed "${unfinished_release[0]}" "${unfinished_release[1]}" \
+    "The release stopped unexpectedly. See journalctl -u $APP_NAME-release-request."
 }
 
 install_release_files() {
@@ -113,12 +154,26 @@ install_release_files() {
   (cd "releases/$1" && cp -R --parents $RELEASE_FILES "$APP_DIRECTORY/")
 }
 
+# The rollback started the previous images under the failed version's files, so they restart under their own.
+reinstate_release() {
+  install_release_files "$1" &&
+    sed -i "s|^COMPOSE_FILE=.*|COMPOSE_FILE=$COMPOSE_FILES|" .env &&
+    docker compose up -d --wait --wait-timeout "$HEALTHY_TIMEOUT_SECONDS" --remove-orphans &&
+    { [ -z "$AFTER_RELEASE_COMMAND" ] || bash -c "$AFTER_RELEASE_COMMAND"; }
+}
+
 is_rolled_back_to() {
   [ -n "$1" ] && [ "$(current_version)" = "$1" ] && ! grep -q '^ROLLBACK INCOMPLETE' "$activation_log"
 }
 
+is_pull_failure() {
+  grep -q '^Could not pull' "$activation_log"
+}
+
 why_it_failed() {
-  if grep -q 'never became healthy' "$activation_log"; then
+  if is_pull_failure; then
+    echo "The images could not be pulled."
+  elif grep -q 'never became healthy' "$activation_log"; then
     echo "The release never became healthy."
   elif grep -q 'A migration failed' "$activation_log"; then
     echo "A migration failed."

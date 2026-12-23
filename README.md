@@ -210,7 +210,10 @@ upgraded first never goes out by itself.
 - **The app asks by writing one line.** The web service writes the version to
   `/run/nuwa/release-request/version.next` and renames it to `version`. A systemd path unit,
   `<app>-release-request.path`, runs `handle-release-request.sh`, which takes the request, checks it
-  and runs the usual release: backup, migrations, health check, and rollback on failure.
+  and runs the usual release: backup, migrations, health check, and rollback on failure. Each
+  version is released with the `nuwa.env` and release files it was staged with, so staging a newer
+  one never changes how another is released. A rollback puts the previous version's release files
+  back and restarts its containers under them.
 - **It reports in a status file** at `/run/nuwa/release-status/status.json`, read-only to the app:
 
   ```json
@@ -243,6 +246,9 @@ RELEASE_ON=request
 COMPOSE_FILES=docker-compose.yml:docker-compose.production.yml:docker-compose.release-requests.yml
 RELEASE_FILES=docker-compose.yml docker-compose.production.yml docker-compose.release-requests.yml caddy
 ```
+
+Releasing on request needs nuwa v0.2.0 or later. The starter `deploy.yml` calls nuwa's workflow at
+`v0.2.0`, and the app's `package.json` must pin the same version, since the host scripts come from it.
 
 `docker-compose.release-requests.yml` mounts the two folders into the web service, and nothing else
 of the host, and runs it as `RELEASE_REQUESTER_UID`. The `production` environment must also accept
