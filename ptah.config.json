@@ -10,7 +10,7 @@
       "npm run test:host",
       "npm run synth"
     ],
-    "checkName": "check"
+    "checkName": "gate"
   },
   "media": {
     "stackName": "tempestas-pr-media",
