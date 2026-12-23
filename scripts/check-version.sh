@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Usage: check-version.sh [<tag>]
-# Fails unless package.json, package-lock.json and every version pin in the repository agree.
+# Fails unless package.json, package-lock.json and the version pins in the README and the starter deploy.yml files agree.
 # Given a tag, also fails unless the tag is v plus that version.
 set -euo pipefail
 
@@ -33,11 +33,13 @@ require_equal() {
 }
 
 require_pins_equal() {
-  local expected_tag=$1 pinned_file pin
+  local expected_tag=$1 pinned_file pins pin
   for pinned_file in "${pinned_files[@]}"; do
+    pins=$(grep -oE "$pin_pattern" "$pinned_file" || true)
+    [ -n "$pins" ] || { echo "$pinned_file has no version pin" >&2; exit 1; }
     while read -r pin; do
       require_equal "$pinned_file pin" "v${pin##*v}" "$expected_tag"
-    done < <(grep -oE "$pin_pattern" "$pinned_file")
+    done <<< "$pins"
   done
 }
 
