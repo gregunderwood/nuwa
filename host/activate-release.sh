@@ -9,6 +9,7 @@ load_nuwa_config
 image_tag=${1:?image tag}
 registry=${2:?registry}
 mapfile -t services < <(image_services)
+previous_env=.env.previous
 declare -A secret_values
 
 main() {
@@ -25,17 +26,19 @@ main() {
     mapfile -t previous_images < <(image_references "$previous_tag")
   fi
 
+  keep_previous_env
   write_env "$image_tag"
   if ! docker compose pull --quiet; then
     echo "Could not pull the $image_tag images; the current release keeps serving."
-    put_back_previous_env "$previous_tag"
+    put_back_previous_env
     exit 1
   fi
   # A failed release restores the previous tag, whose images are still local because pruning runs only after success.
   if ! "$host_directory/release.sh" "pre-deploy-$image_tag" "${previous_images[@]}"; then
-    put_back_previous_env "$previous_tag"
+    put_back_previous_env
     exit 1
   fi
+  rm -f "$previous_env"
   run_after_release_command
   docker image prune -af >/dev/null
   docker compose ps --format '{{.Service}}: {{.Status}}'
@@ -83,10 +86,16 @@ write_env() {
   )
 }
 
+# The previous release may have other services or compose files, so its .env goes back exactly as it was.
+keep_previous_env() {
+  rm -f "$previous_env"
+  [ ! -f .env ] || cp -p .env "$previous_env"
+}
+
 # .env names the release that is serving, so a first release that failed leaves none.
 put_back_previous_env() {
-  if [ -n "$1" ]; then
-    write_env "$1"
+  if [ -f "$previous_env" ]; then
+    mv -f "$previous_env" .env
   else
     rm -f .env
   fi

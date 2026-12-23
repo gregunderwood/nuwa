@@ -126,13 +126,17 @@ it_rolls_back_an_unhealthy_release() {
 }
 
 it_reports_a_failed_release() {
-  echo "ECR will not hand over the $next_version images"
-  export FAKE_UNPULLABLE_TAG=$next_version
+  local app_container
+  app_container=$(compose ps -q app)
+  echo "ECR is out of reach"
+  export FAKE_ECR_UNREACHABLE=1
   ask_from_the_app_container "$next_version"
   handle_requests
   expect_status failed "$next_version" "$first_version" "The images could not be pulled. $first_version keeps serving."
   expect_line "$APP_DIRECTORY/.env" "IMAGE_TAG=$first_version"
-  unset FAKE_UNPULLABLE_TAG
+  expect_compose_file_of "$first_version"
+  [ "$(compose ps -q app)" = "$app_container" ] || fail 'a failed pull replaced the app container'
+  unset FAKE_ECR_UNREACHABLE
 
   echo "Asking for $next_version again once ECR hands it over"
   ask_from_the_app_container "$next_version"

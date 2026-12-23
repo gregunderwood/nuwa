@@ -134,19 +134,21 @@ recover_from_failed_release() {
   rollback_problem=$(grep -m 1 '^ROLLBACK INCOMPLETE' "$activation_log" || true)
   if [ -z "$previous_version" ]; then
     finish_release failed "$version" "$previous_version" "$failure ${rollback_problem:-Nothing was released.}"
+  elif is_pull_failure; then
+    in_release "$previous_version" install_release_files "$previous_version"
+    finish_release failed "$version" "$previous_version" "$failure $previous_version keeps serving."
   elif ! release_again "$previous_version" "$registry"; then
     finish_release failed "$version" "$previous_version" \
       "$failure $previous_version never became healthy again under its own release files. See journalctl -u $APP_NAME-release-request."
   elif [ -n "$rollback_problem" ]; then
     finish_release failed "$version" "$previous_version" "$failure $previous_version is serving again, but $rollback_problem"
-  elif is_pull_failure; then
-    finish_release failed "$version" "$previous_version" "$failure $previous_version keeps serving."
   else
     finish_release rolled-back "$version" "$previous_version" "$failure $previous_version is serving again."
   fi
 }
 
-# The failed version's files, services and .env are on disk, so the previous version is released again under its own.
+# A failed pull never stopped the previous containers, so only its release files go back; a release that started
+# leaves the failed version's files, services and .env on disk, so the previous version is released again under its own.
 release_again() {
   local previous_version=$1 registry=$2
   [ ! -f "releases/$previous_version/registry" ] || registry=$(<"releases/$previous_version/registry")
