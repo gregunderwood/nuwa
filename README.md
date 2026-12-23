@@ -33,7 +33,7 @@ secrets, account IDs or domains: those live in each app's own config.
 nuwa is installed from git, pinned to a tag, and never published to a registry:
 
 ```bash
-npm install --save-dev github:gregunderwood/nuwa#v0.1.0 aws-cdk-lib constructs cdk-nag aws-cdk tsx
+npm install --save-dev github:gregunderwood/nuwa#v0.2.0 aws-cdk-lib constructs cdk-nag aws-cdk tsx
 ```
 
 The repository holds TypeScript only. When npm installs a git dependency it runs the package's
@@ -41,6 +41,9 @@ The repository holds TypeScript only. When npm installs a git dependency it runs
 directory before packing. `aws-cdk-lib`, `constructs` and `cdk-nag` are peer dependencies, so the
 app's copies are used and its construct tree has one `aws-cdk-lib`. The host scripts ship in the
 same package, so the scripts that deploy an app are the version its constructs came from.
+
+The version is the tag. [docs/Versioning.md](docs/Versioning.md) says when it moves, how a release
+is cut and how an app moves to a new one.
 
 ## From nothing to a live HTTPS domain
 
@@ -173,7 +176,7 @@ environment wins over the file, which is how CI points a script at a scratch dir
 ```yaml
 jobs:
   deploy:
-    uses: gregunderwood/nuwa/.github/workflows/deploy.yml@v0.1.0
+    uses: gregunderwood/nuwa/.github/workflows/deploy.yml@v0.2.0
     with:
       sha: ${{ inputs.sha || github.event.workflow_run.head_sha || github.sha }}
       environment-url: https://myapp.example.com
@@ -325,7 +328,7 @@ both with wayfinder's `cdk.json` and pinned AMI. It then diffs the three templat
 name, environment and termination protection. They are identical, so after the switch `cdk diff`
 shows no change at all. CI runs the same comparison on every change to nuwa.
 
-1. **Install** `github:gregunderwood/nuwa#v0.1.0` at the repository root.
+1. **Install** `github:gregunderwood/nuwa#v0.2.0` at the repository root.
 2. **Replace `infra/lib/*-stack.ts` and `host-user-data.ts`** with `createNuwaStacks`. Keep the
    stack IDs, the OIDC provider in the foundation, the `RepositoryUri` output name and the
    registrar's name. [`scripts/synth-wayfinder-on-nuwa.ts`](scripts/synth-wayfinder-on-nuwa.ts) is
@@ -379,6 +382,7 @@ npm ci
 npm run typecheck && npm run lint && npm run lint:shell
 npm test                        # the constructs, with cdk-nag
 npm run synth                   # the example app; needs no AWS access
+scripts/check-version.sh        # package.json, the lock file and every pin name one version
 npm run test:host               # release, rollback and restore against a toy app on Docker
 npm run compare-with-wayfinder  # needs a wayfinder checkout at ../wayfinder
 ```
