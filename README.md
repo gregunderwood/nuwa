@@ -183,6 +183,10 @@ jobs:
       smoke-check-script: deploy/smoke-check.sh
 ```
 
+A caller that starts on `workflow_run` must also check that the run was a push to its own repository,
+as the job condition in `templates/.github/workflows/deploy.yml` does: the branch filter matches by
+name alone.
+
 The caller grants `id-token: write` and sets its own `concurrency`. The inputs are `config-file`
 (`deploy/nuwa.env`), `sha`, `version` (see [Releasing on request](#releasing-on-request)), `environment` (`production`), `environment-url`, `aws-role-arn`
 (defaulting to the environment's `AWS_DEPLOY_ROLE_ARN` variable), `aws-region`, `images`,
