@@ -12,7 +12,8 @@ build or test nuwa, so it never goes into `package.json` or a CI workflow.
 2. Plan its evidence on the issue before building (`ptah:plan-showcase`).
 3. Build on a branch named `<issue#>-<short-slug>` off `main`, one PR per issue.
 4. Run every command in `gate.commands` in [ptah.config.json](ptah.config.json), then open the PR
-   with its evidence (`ptah:open-pr`).
+   with its evidence (`ptah:open-pr`). `ptah doctor` is the maintainer's check: skip it if you do
+   not have ptah.
 5. Someone other than the author reviews it in rounds (`ptah:review-round`), then presents it
    (`ptah:present`).
 6. The owner merges.
