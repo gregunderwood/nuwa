@@ -8,7 +8,8 @@
       "npm run typecheck",
       "npm test",
       "npm run test:host",
-      "npm run synth"
+      "npm run synth",
+      "ptah doctor"
     ],
     "checkName": "gate"
   },
