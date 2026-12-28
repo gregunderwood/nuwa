@@ -128,11 +128,16 @@ describe('the release-on-request templates', () => {
   });
 });
 
-describe('The starter deploy workflow', () => {
+describe('the starter deploy workflow', () => {
   it("deploys only by hand or after a push to the app's own main", () => {
     const workflow = readYaml<CallingWorkflow>(
       'templates/.github/workflows/deploy.yml',
     );
+    expect(workflow.on.workflow_run).toEqual({
+      workflows: ['CI'],
+      types: ['completed'],
+      branches: ['main'],
+    });
     expect(workflow.jobs.deploy.if).toBe(
       ONLY_AFTER_A_PUSH_TO_THE_APPS_OWN_MAIN,
     );

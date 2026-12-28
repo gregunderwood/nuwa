@@ -176,6 +176,11 @@ environment wins over the file, which is how CI points a script at a scratch dir
 ```yaml
 jobs:
   deploy:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository)
     uses: gregunderwood/nuwa/.github/workflows/deploy.yml@v0.2.0
     with:
       sha: ${{ inputs.sha || github.event.workflow_run.head_sha || github.sha }}
@@ -183,9 +188,8 @@ jobs:
       smoke-check-script: deploy/smoke-check.sh
 ```
 
-A caller that starts on `workflow_run` must also check that the run was a push to its own repository,
-as the job condition in `templates/.github/workflows/deploy.yml` does: the branch filter matches by
-name alone.
+A caller that starts on `workflow_run` needs that condition: the branch filter matches by name alone,
+so the job itself checks that the run was a push to the app's own repository.
 
 The caller grants `id-token: write` and sets its own `concurrency`. The inputs are `config-file`
 (`deploy/nuwa.env`), `sha`, `version` (see [Releasing on request](#releasing-on-request)), `environment` (`production`), `environment-url`, `aws-role-arn`
