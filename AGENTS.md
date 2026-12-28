@@ -5,7 +5,7 @@ construct IDs. [Versioning and releases](docs/Versioning.md) says how a release 
 
 ## From issue to merge
 
-Changes follow the ptah cycle. ptah is a private maintainer tool: you do not need it to use,
+Changes follow the ptah cycle. ptah is the maintainer's tool: you do not need it to use,
 build or test nuwa, so it never goes into `package.json` or a CI workflow.
 
 1. Open an issue for anything bigger than a typo.
