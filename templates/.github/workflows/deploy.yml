@@ -22,7 +22,12 @@ concurrency:
 
 jobs:
   deploy:
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    # The branch filter above matches by name alone, so a fork's `main` passes it too.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository)
     uses: gregunderwood/nuwa/.github/workflows/deploy.yml@v0.2.0
     with:
       sha: ${{ inputs.sha || github.event.workflow_run.head_sha || github.sha }}

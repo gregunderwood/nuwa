@@ -14,9 +14,22 @@ interface ComposeFile {
 interface CallingWorkflow {
   readonly on: Readonly<Record<string, unknown>>;
   readonly jobs: Readonly<
-    Record<string, { readonly with?: Readonly<Record<string, unknown>> }>
+    Record<
+      string,
+      {
+        readonly if?: string;
+        readonly with?: Readonly<Record<string, unknown>>;
+      }
+    >
   >;
 }
+
+const ONLY_AFTER_A_PUSH_TO_THE_APPS_OWN_MAIN = [
+  "github.event_name == 'workflow_dispatch' ||",
+  "(github.event.workflow_run.conclusion == 'success' &&",
+  "github.event.workflow_run.event == 'push' &&",
+  'github.event.workflow_run.head_repository.full_name == github.repository)',
+].join(' ');
 
 interface ReusableWorkflow {
   readonly on: {
@@ -112,5 +125,21 @@ describe('the release-on-request templates', () => {
       Object.keys(job.with ?? {}),
     );
     expect(declaredInputs).toEqual(expect.arrayContaining(passedInputs));
+  });
+});
+
+describe('the starter deploy workflow', () => {
+  it("deploys only by hand or after a push to the app's own main", () => {
+    const workflow = readYaml<CallingWorkflow>(
+      'templates/.github/workflows/deploy.yml',
+    );
+    expect(workflow.on.workflow_run).toEqual({
+      workflows: ['CI'],
+      types: ['completed'],
+      branches: ['main'],
+    });
+    expect(workflow.jobs.deploy.if).toBe(
+      ONLY_AFTER_A_PUSH_TO_THE_APPS_OWN_MAIN,
+    );
   });
 });
