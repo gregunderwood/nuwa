@@ -28,6 +28,8 @@ export interface NuwaAppConfig {
   readonly vpcCidr?: string;
   readonly imagesKept?: number;
   readonly hasWwwRecord?: boolean;
+  // Changing it replaces the host.
+  readonly canContainersReadHostRole?: boolean;
 }
 
 export interface NuwaServiceConfig {
@@ -92,6 +94,7 @@ export function resolveConfig(config: NuwaAppConfig): ResolvedNuwaAppConfig {
     vpcCidr: config.vpcCidr ?? DEFAULT_VPC_CIDR,
     imagesKept: config.imagesKept ?? DEFAULT_IMAGES_KEPT,
     hasWwwRecord: config.hasWwwRecord ?? true,
+    canContainersReadHostRole: config.canContainersReadHostRole ?? false,
   };
   assertValidFilesystemLabel(resolved.dataFilesystemLabel);
   return resolved;

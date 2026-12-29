@@ -43,6 +43,7 @@ function toNuwaConfig(wayfinder: WayfinderConfig): NuwaAppConfig {
       oidcProvider: { createInFoundation: true },
     },
     domainRegistrar: 'Namecheap',
+    canContainersReadHostRole: true,
   };
 }
 

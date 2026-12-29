@@ -139,12 +139,28 @@ GitHub repository with a Dockerfile per image, Node 22, and the
 | `alertEmails`                                     | none                                   | Subscribed to both alert topics; leave it empty to subscribe from the CLI and keep addresses out of the repository                               |
 | `uptimeCheckPath`                                 | `/`                                    | What the Route 53 HTTPS check fetches                                                                                                            |
 | `hasWwwRecord`                                    | `true`                                 | A `www` record beside the apex                                                                                                                   |
+| `canContainersReadHostRole`                       | `false`                                | Whether containers can reach the host's AWS role; changing it [replaces the host](#who-can-use-the-hosts-aws-role)                               |
 | `vpcCidr`, `imagesKept`, `domainRegistrar`        | `10.40.0.0/24`, `20`, `your registrar` | The VPC, the ECR lifecycle rule, and the wording of the `NameServers` output                                                                     |
 
 `createNuwaStacks(app, config, options)` makes the three stacks, named `<App>Foundation`,
 `<App>Host` and `<App>Uptime` (or `options.stackIdPrefix`), and `checkWithCdkNag(app)` adds the
 cdk-nag AwsSolutions checks. `NuwaFoundationStack`, `NuwaHostStack`, `NuwaUptimeStack` and
 `NuwaAccountStack` are exported on their own for apps that wire them differently.
+
+### Who can use the host's AWS role
+
+The host's role can read the app's secrets, write its backups and publish alerts. Everything that
+needs it runs on the host itself: the boot script, image pulls, releases, backups and alerts. So the
+metadata service, which hands the role's credentials out, answers one network hop away, and a
+container on Docker's network is two. Set `canContainersReadHostRole: true` only for an app with a
+container that calls AWS as the host.
+
+> [!IMPORTANT]
+> Moving an app to a nuwa version with this default **replaces its host**, as any change to the
+> launch template does. The data volume and the Elastic IP are kept, but the site is down until the
+> new host is up and a deploy has run. To move to that version without replacing the host, set
+> `canContainersReadHostRole: true` first: the template then stays exactly as it was. Remove it when
+> a host replacement suits.
 
 ### `nuwa.env`
 
@@ -334,7 +350,8 @@ wayfinder adopts nuwa with no resource replaced. `npm run compare-with-wayfinder
 wayfinder's own `infra/` at its last commit before nuwa, and nuwa's stacks with wayfinder's config,
 both with wayfinder's `cdk.json` and pinned AMI. It then diffs the three templates and each stack's
 name, environment and termination protection. They are identical, so after the switch `cdk diff`
-shows no change at all. CI runs the same comparison on every change to nuwa.
+shows no change at all. That needs `canContainersReadHostRole: true`, since the default
+[replaces the host](#who-can-use-the-hosts-aws-role). CI runs the same comparison on every change to nuwa.
 
 1. **Install** `github:gregunderwood/nuwa#v0.3.0` at the repository root.
 2. **Replace `infra/lib/*-stack.ts` and `host-user-data.ts`** with `createNuwaStacks`. Keep the
@@ -352,6 +369,7 @@ shows no change at all. CI runs the same comparison on every change to nuwa.
      ],
      github: { ...CONFIG.github, oidcProvider: { createInFoundation: true } },
      domainRegistrar: 'Namecheap',
+     canContainersReadHostRole: true,
    });
    checkWithCdkNag(app);
    ```
