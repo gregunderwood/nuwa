@@ -15,7 +15,9 @@ expect_status() {
 }
 
 expect_header() {
-  local url=$1 header_pattern=$2
-  fetch_from_host -o /dev/null -D - "$url" | grep -qi "$header_pattern" ||
+  local url=$1 header_pattern=$2 headers
+  # Read whole, never piped: grep -q stops at its first match, which fails curl's next write under pipefail.
+  headers=$(fetch_from_host -o /dev/null -D - "$url") || { echo "$url did not answer"; return 1; }
+  grep -qi "$header_pattern" <<<"$headers" ||
     { echo "$url has no header matching $header_pattern"; return 1; }
 }
