@@ -62,9 +62,42 @@ permissions:
   contents: read
   id-token: write
 
-# Actions are pinned by SHA: this job holds AWS credentials, and tags can move.
 jobs:
+  # Fails rather than skips, so a caller's later jobs never take a refused run for a deploy.
+  triggering-run:
+    name: triggering run may deploy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Accept a start by hand, a tag push, or a successful push run of this repository
+        env:
+          TRIGGERING_RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          TRIGGERING_RUN_EVENT: ${{ github.event.workflow_run.event }}
+          TRIGGERING_RUN_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name }}
+        run: |
+          is_started_by_hand() {
+            [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]
+          }
+          is_tag_push() {
+            [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_TYPE" = tag ]
+          }
+          follows_successful_push_run() {
+            [ "$GITHUB_EVENT_NAME" = workflow_run ] &&
+              [ "$TRIGGERING_RUN_CONCLUSION" = success ] &&
+              [ "$TRIGGERING_RUN_EVENT" = push ] &&
+              [ "$TRIGGERING_RUN_REPOSITORY" = "$GITHUB_REPOSITORY" ]
+          }
+          if is_started_by_hand || is_tag_push || follows_successful_push_run; then
+            echo "This run may deploy."
+            exit 0
+          fi
+          echo "::error::Only a run started by hand, by a tag push, or by a successful push run of $GITHUB_REPOSITORY may deploy."
+          exit 1
+
+  # Actions are pinned by SHA: this job holds AWS credentials, and tags can move.
   deploy:
+    needs: triggering-run
     # The host is Graviton (arm64).
     runs-on: ubuntu-24.04-arm
     environment:
