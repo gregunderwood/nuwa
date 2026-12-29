@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Stands in for Docker where only the release's outcome matters. A release of FAKE_UNHEALTHY_TAG never becomes
+# healthy, one of FAKE_UNREACHABLE_TAG cannot be pulled, and one of FAKE_SLOW_TAG pulls until it is stopped.
+set -euo pipefail
+image_tag=${APP_IMAGE:-$(sed -n 's/^IMAGE_TAG=//p' .env 2>/dev/null || true)}
+image_tag=${image_tag##*:}
+echo "$image_tag: $*" >>"$FAKE_DOCKER_LOG"
+case "$*" in
+  'compose pull'*)
+    [ "$image_tag" != "${FAKE_UNREACHABLE_TAG:-}" ] || exit 1
+    [ "$image_tag" != "${FAKE_SLOW_TAG:-}" ] || sleep 60
+    ;;
+  'compose up'*) [ "$image_tag" != "${FAKE_UNHEALTHY_TAG:-}" ] ;;
+esac

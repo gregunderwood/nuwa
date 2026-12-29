@@ -1,3 +1,5 @@
 #!/usr/bin/env bash
-# Records what would be enabled instead of touching the machine's systemd.
+# Records what would be enabled instead of touching the machine's systemd. Like the real one, it refuses to start or
+# stop a unit it cannot load: here, FAKE_REFUSED_UNIT.
 echo "$*" >>"$FAKE_SYSTEMCTL_LOG"
+[ -z "${FAKE_REFUSED_UNIT:-}" ] || [[ " $* " != *" $FAKE_REFUSED_UNIT "* ]]

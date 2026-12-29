@@ -6,16 +6,22 @@ host_directory=$(dirname "$(readlink -f "$0")")
 # shellcheck source=host/nuwa-config.sh
 . "$host_directory/nuwa-config.sh"
 load_nuwa_config
+# shellcheck source=host/host-units.sh
+. "$host_directory/host-units.sh"
 image_tag=${1:?image tag}
 registry=${2:?registry}
 mapfile -t services < <(image_services)
 previous_env=.env.previous
+# Beside the nuwa.env that names them, so each version is released with its own.
+app_units=$(dirname "$(readlink -f "${NUWA_CONFIG:-$host_directory/nuwa.env}")")/app-units
 declare -A secret_values
 
 main() {
   # Postgres must never quietly write to the root disk.
   mountpoint -q "$DATA_DIRECTORY" || { echo "the data volume is not mounted at $DATA_DIRECTORY"; exit 1; }
+  take_release_lock
   cd "$APP_DIRECTORY"
+  assert_host_units_are_valid "$app_units"
   local previous_tag previous_images=()
   previous_tag=$(sed -n 's/^IMAGE_TAG=//p' .env 2>/dev/null || true)
   read_secrets
@@ -40,8 +46,15 @@ main() {
   fi
   rm -f "$previous_env"
   run_after_release_command
+  install_host_units "$app_units"
   docker image prune -af >/dev/null
   docker compose ps --format '{{.Service}}: {{.Status}}'
+}
+
+# Held until this process ends, however it ends. The request handler passes the descriptor of the lock it already holds.
+take_release_lock() {
+  [ -n "${RELEASE_LOCK_DESCRIPTOR:-}" ] || exec {RELEASE_LOCK_DESCRIPTOR}>"$DATA_DIRECTORY/release.lock"
+  flock "$RELEASE_LOCK_DESCRIPTOR"
 }
 
 # SECRETS pairs each variable with its parameter: "DATABASE_PASSWORD=database-password".

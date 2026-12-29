@@ -27,6 +27,8 @@ main() {
   it_finds_the_host_by_its_tag
   it_ships_the_app_files_and_the_host_scripts
   it_ships_the_resolved_config
+  it_ships_the_apps_host_units
+  it_refuses_host_units_that_are_not_there
   it_activates_the_release_with_the_tag_and_registry
   it_shares_the_host_ip_with_later_steps
 
@@ -98,7 +100,10 @@ expect_bake_tag() {
 }
 
 create_app_checkout() {
-  mkdir -p "$app_checkout/caddy" "$app_checkout/deploy"
+  mkdir -p "$app_checkout/caddy" "$app_checkout/deploy/units"
+  touch "$app_checkout"/deploy/units/greeting.{service,timer}
+  printf '#!/usr/bin/env bash\n' >"$app_checkout/deploy/units/greet.sh"
+  chmod +x "$app_checkout/deploy/units/greet.sh"
   touch "$app_checkout/docker-compose.yml" "$app_checkout/docker-compose.production.yml" "$app_checkout/caddy/Caddyfile"
   cat >"$NUWA_CONFIG" <<CONFIG
 APP_NAME=sample
@@ -107,6 +112,7 @@ AWS_REGION=ca-central-1
 IMAGES=web=Dockerfile.web api=Dockerfile.api
 SECRETS=DATABASE_PASSWORD=database-password
 BACKUP_BUCKET=sample-backups-111111111111
+HOST_UNITS=deploy/units
 ALERTS_TOPIC_ARN=arn:aws:sns:ca-central-1:111111111111:sample-alerts
 MIGRATION_SERVICE=api
 MIGRATE_COMMAND="node main.js migrate:run"
@@ -145,6 +151,25 @@ it_ships_the_resolved_config() {
   grep -qx 'APP_DIRECTORY=/opt/sample' "$shipped_config" || fail 'the default app directory was not resolved'
   grep -qx 'MIGRATE_COMMAND=node main.js migrate:run' "$shipped_config" || fail 'the migrate command lost its words'
   grep -qx 'SECRETS=DATABASE_PASSWORD=database-password' "$shipped_config" || fail 'the secrets were not shipped'
+}
+
+it_ships_the_apps_host_units() {
+  local unit
+  for unit in greeting.service greeting.timer; do
+    [ -e "$unpacked_bundle/host/app-units/$unit" ] || fail "the bundle lacks the app's $unit"
+  done
+  [ -x "$unpacked_bundle/host/app-units/greet.sh" ] || fail "the app's unit script lost its execute bit"
+  grep -qx 'HOST_UNITS=deploy/units' "$unpacked_bundle/host/nuwa.env" || fail 'the host was not told the app has units'
+}
+
+it_refuses_host_units_that_are_not_there() {
+  rm "$scratch_dir/parameters.json"
+  local refusal
+  if refusal=$(cd "$app_checkout" && HOST_UNITS=deploy/no-units "$nuwa_root/host/deploy-to-host.sh" 2>&1); then
+    fail 'it deployed without the units nuwa.env names'
+  fi
+  echo "$refusal"
+  [ ! -e "$scratch_dir/parameters.json" ] || fail 'it sent the release before refusing'
 }
 
 it_activates_the_release_with_the_tag_and_registry() {

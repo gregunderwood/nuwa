@@ -6,6 +6,8 @@ host_directory=$(dirname "$(readlink -f "$0")")
 # shellcheck source=host/nuwa-config.sh
 . "$host_directory/nuwa-config.sh"
 load_nuwa_config
+# shellcheck source=host/host-units.sh
+. "$host_directory/host-units.sh"
 : "${REGISTRY:?}" "${IMAGE_TAG:?}" "${SITE_DOMAIN:?}" "${AWS_REGION:?}" "${IMAGES:?}"
 if has_database; then
   : "${BACKUP_BUCKET:?}" "${ALERTS_TOPIC_ARN:?}"
@@ -20,6 +22,7 @@ command_poll_attempts=180
 command_poll_interval_seconds=5
 
 main() {
+  assert_host_units_are_valid "$HOST_UNITS"
   local instance public_ip release_bundle command_id status
   read -r instance public_ip < <(find_running_host)
   [ -n "${instance:-}" ] || { echo "no running host tagged $HOST_TAG_KEY=$HOST_TAG_VALUE"; exit 1; }
@@ -45,7 +48,7 @@ find_running_host() {
     --query 'Reservations[].Instances[].[InstanceId,PublicIpAddress]' --output text
 }
 
-# The app's release files, nuwa's host scripts as host/, and the config they run with.
+# The app's release files, nuwa's host scripts as host/, the config they run with, and the app's own host units.
 build_release_bundle() {
   local staging_dir
   staging_dir=$(mktemp -d)
@@ -54,6 +57,7 @@ build_release_bundle() {
   mkdir -p "$staging_dir/host"
   cp -R "$host_directory"/*.sh "$host_directory/systemd" "$host_directory/release-request" "$staging_dir/host/"
   print_nuwa_config >"$staging_dir/host/nuwa.env"
+  [ -z "$HOST_UNITS" ] || cp -R "$HOST_UNITS/." "$staging_dir/host/app-units"
   chmod 0755 "$staging_dir"
   tar czf - -C "$staging_dir" . | base64 -w0
   rm -rf "$staging_dir"
