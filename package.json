@@ -1,6 +1,6 @@
 {
   "name": "nuwa",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "One blueprint to deploy an app to its own small AWS host: CDK constructs, host scripts and a reusable GitHub deploy workflow",
   "license": "MIT",
   "repository": "github:gregunderwood/nuwa",

@@ -34,7 +34,7 @@ secrets, account IDs or domains: those live in each app's own config.
 nuwa is installed from git, pinned to a tag, and never published to a registry:
 
 ```bash
-npm install --save-dev github:gregunderwood/nuwa#v0.3.0 aws-cdk-lib constructs cdk-nag aws-cdk tsx
+npm install --save-dev github:gregunderwood/nuwa#v0.4.0 aws-cdk-lib constructs cdk-nag aws-cdk tsx
 ```
 
 The repository holds TypeScript only. When npm installs a git dependency it runs the package's
@@ -211,7 +211,7 @@ jobs:
       (github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_repository.full_name == github.repository)
-    uses: gregunderwood/nuwa/.github/workflows/deploy.yml@v0.3.0
+    uses: gregunderwood/nuwa/.github/workflows/deploy.yml@v0.4.0
     with:
       sha: ${{ inputs.sha || github.event.workflow_run.head_sha || github.sha }}
       environment-url: https://myapp.example.com
@@ -295,7 +295,7 @@ RELEASE_FILES=docker-compose.yml docker-compose.production.yml docker-compose.re
 ```
 
 Releasing on request needs nuwa v0.2.0 or later. The starter `deploy.yml` calls nuwa's workflow at
-`v0.3.0`, and the app's `package.json` must pin the same version, since the host scripts come from it.
+`v0.4.0`, and the app's `package.json` must pin the same version, since the host scripts come from it.
 
 `docker-compose.release-requests.yml` mounts the two folders into the web service, and nothing else
 of the host, and runs it as `RELEASE_REQUESTER_UID`. The `production` environment must also accept
@@ -428,7 +428,7 @@ name, environment and termination protection. They are identical, so after the s
 shows no change at all. That needs `canContainersReadHostRole: true`, since the default
 [replaces the host](#who-can-use-the-hosts-aws-role). CI runs the same comparison on every change to nuwa.
 
-1. **Install** `github:gregunderwood/nuwa#v0.3.0` at the repository root.
+1. **Install** `github:gregunderwood/nuwa#v0.4.0` at the repository root.
 2. **Replace `infra/lib/*-stack.ts` and `host-user-data.ts`** with `createNuwaStacks`. Keep the
    stack IDs, the OIDC provider in the foundation, the `RepositoryUri` output name and the
    registrar's name. [`scripts/synth-wayfinder-on-nuwa.ts`](scripts/synth-wayfinder-on-nuwa.ts) is
