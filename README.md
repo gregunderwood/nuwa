@@ -4,8 +4,9 @@ Named for the creator goddess who shaped new beings from clay and mended the sky
 app into the world on its own small AWS host, and repairs it when a release breaks.
 
 > [!NOTE]
-> Being extracted from wayfinder's infrastructure. Nothing here is usable yet; see
-> [issue #1](https://github.com/gregunderwood/nuwa/issues/1).
+> Extracted from wayfinder's infrastructure, and in use: wayfinder and the tempestas hub both deploy
+> with it. It is below 1.0, so a new minor version may ask an app for a change; see
+> [Versioning and releases](docs/Versioning.md).
 
 ## What it gives an app
 
@@ -217,6 +218,11 @@ jobs:
 
 A caller that starts on `workflow_run` needs that condition: the branch filter matches by name alone,
 so the job itself checks that the run was a push to the app's own repository.
+
+nuwa's workflow checks the same rule again before it signs in to AWS. It goes on only when it was
+started by hand, by a tag push, or by a successful push run on the default branch of the app's own
+repository, and fails otherwise. Deploys follow the default branch, as the template already does, so
+an app that wants to deploy from another branch does it by hand or with a tag.
 
 The caller grants `id-token: write` and sets its own `concurrency`. The inputs are `config-file`
 (`deploy/nuwa.env`), `sha`, `version` (see [Releasing on request](#releasing-on-request)), `environment` (`production`), `environment-url`, `aws-role-arn`
