@@ -1,4 +1,5 @@
 import {
+  Aspects,
   CfnOutput,
   Duration,
   Stack,
@@ -15,6 +16,7 @@ import * as sns from 'aws-cdk-lib/aws-sns';
 import { Construct } from 'constructs';
 import { NuwaAppConfig, ResolvedNuwaAppConfig, resolveConfig } from './config';
 import { buildHostUserData } from './host-user-data';
+import { KeepHostRoleFromContainers } from './keep-host-role-from-containers';
 
 const PUBLIC_SUBNET_CIDR_MASK = 26;
 const HTTP_PORT = 80;
@@ -149,6 +151,9 @@ export class NuwaHostStack extends Stack {
     });
     Tags.of(instance).add(this.config.hostTag.key, this.config.hostTag.value);
     Tags.of(instance).add('Name', `${this.config.appName}-web`);
+    if (!this.config.canContainersReadHostRole) {
+      Aspects.of(instance).add(new KeepHostRoleFromContainers());
+    }
     return instance;
   }
 
