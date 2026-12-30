@@ -17,5 +17,6 @@
     "stackName": "tempestas-pr-media",
     "region": "ca-central-1",
     "profile": "wayfinder"
-  }
+  },
+  "narration": { "provider": "auto" }
 }
