@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
+import { runInNewContext } from 'node:vm';
 import { load } from 'js-yaml';
 
 interface WorkflowStep {
@@ -27,8 +28,13 @@ interface WorkflowStart {
   readonly event: Readonly<Record<string, unknown>>;
 }
 
+type JobResult = 'success' | 'failure' | 'cancelled' | 'skipped';
+
 const WAYFINDER = 'gregunderwood/wayfinder';
 const TEMPESTAS = 'gregunderwood/tempestas';
+const DEFAULT_BRANCH = 'main';
+const DEPLOY_JOB_CONDITION =
+  "${{ !cancelled() && needs.triggering-run.result == 'success' }}";
 const AWS_SIGN_IN_ACTION = 'aws-actions/configure-aws-credentials@';
 const EVENT_FIELD_EXPRESSION = /^\$\{\{ github\.event\.([\w.]+) \}\}$/;
 
@@ -64,9 +70,11 @@ function startedAfterRun(
     refType: 'branch',
     repository,
     event: {
+      repository: { default_branch: DEFAULT_BRANCH },
       workflow_run: {
         conclusion: 'success',
         event: 'push',
+        head_branch: DEFAULT_BRANCH,
         head_repository: { full_name: repository },
         ...triggeringRun,
       },
@@ -110,6 +118,14 @@ function mayDeploy(start: WorkflowStart): boolean {
   return status === 0;
 }
 
+function runsDeployJob(checkResult: JobResult, isCancelled: boolean): boolean {
+  expect(deployWorkflow.jobs.deploy.if).toBe(DEPLOY_JOB_CONDITION);
+  const condition = DEPLOY_JOB_CONDITION.slice('${{'.length, -'}}'.length)
+    .replace('cancelled()', String(isCancelled))
+    .replace('needs.triggering-run.result', JSON.stringify(checkResult));
+  return runInNewContext(condition) as boolean;
+}
+
 describe('the shared deploy workflow', () => {
   it.each([
     ['wayfinder after CI passes on a push to main', startedAfterRun(WAYFINDER)],
@@ -143,6 +159,14 @@ describe('the shared deploy workflow', () => {
       'a run whose repository is unknown',
       startedAfterRun(WAYFINDER, { head_repository: null }),
     ],
+    [
+      'a push run on another branch',
+      startedAfterRun(WAYFINDER, { head_branch: 'next' }),
+    ],
+    [
+      'a run whose branch is unknown',
+      startedAfterRun(WAYFINDER, { head_branch: null }),
+    ],
     ['a push to a branch', startedByPush(WAYFINDER, 'branch')],
     [
       'any other event',
@@ -160,8 +184,24 @@ describe('the shared deploy workflow', () => {
     expect(jobsSigningIn.map(([jobName]) => jobName)).toEqual(['deploy']);
     for (const [, job] of jobsSigningIn) {
       expect(job.needs).toBe('triggering-run');
-      expect(job.if).toBeUndefined();
     }
     expect(deployWorkflow.jobs['triggering-run'].permissions).toEqual({});
   });
+
+  // Without a status function of its own, GitHub skips a job when any job before it in the chain was skipped.
+  it('deploys whenever the check succeeded, whatever was skipped before it', () => {
+    expect(runsDeployJob('success', false)).toBe(true);
+  });
+
+  it.each<[JobResult, boolean]>([
+    ['failure', false],
+    ['skipped', false],
+    ['cancelled', true],
+    ['success', true],
+  ])(
+    'does not deploy when the check ended in %s and cancelling the run is %s',
+    (checkResult, isCancelled) => {
+      expect(runsDeployJob(checkResult, isCancelled)).toBe(false);
+    },
+  );
 });

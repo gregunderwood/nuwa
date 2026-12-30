@@ -70,10 +70,12 @@ jobs:
     timeout-minutes: 5
     permissions: {}
     steps:
-      - name: Accept a start by hand, a tag push, or a successful push run of this repository
+      - name: Accept a start by hand, a tag push, or a successful push run on the default branch
         env:
           TRIGGERING_RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
           TRIGGERING_RUN_EVENT: ${{ github.event.workflow_run.event }}
+          TRIGGERING_RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           TRIGGERING_RUN_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name }}
         run: |
           is_started_by_hand() {
@@ -86,18 +88,21 @@ jobs:
             [ "$GITHUB_EVENT_NAME" = workflow_run ] &&
               [ "$TRIGGERING_RUN_CONCLUSION" = success ] &&
               [ "$TRIGGERING_RUN_EVENT" = push ] &&
+              [ "$TRIGGERING_RUN_BRANCH" = "$DEFAULT_BRANCH" ] &&
               [ "$TRIGGERING_RUN_REPOSITORY" = "$GITHUB_REPOSITORY" ]
           }
           if is_started_by_hand || is_tag_push || follows_successful_push_run; then
             echo "This run may deploy."
             exit 0
           fi
-          echo "::error::Only a run started by hand, by a tag push, or by a successful push run of $GITHUB_REPOSITORY may deploy."
+          echo "::error::Only a run started by hand, by a tag push, or by a successful push run on the default branch of $GITHUB_REPOSITORY may deploy."
           exit 1
 
   # Actions are pinned by SHA: this job holds AWS credentials, and tags can move.
   deploy:
     needs: triggering-run
+    # Named outright, because GitHub would otherwise skip this job when a job before the caller's was skipped.
+    if: ${{ !cancelled() && needs.triggering-run.result == 'success' }}
     # The host is Graviton (arm64).
     runs-on: ubuntu-24.04-arm
     environment:

@@ -193,8 +193,9 @@ A caller that starts on `workflow_run` needs that condition: the branch filter m
 so the job itself checks that the run was a push to the app's own repository.
 
 nuwa's workflow checks the same rule again before it signs in to AWS. It goes on only when it was
-started by hand, by a tag push, or by a successful push run of the app's own repository, and fails
-otherwise. An app that deploys straight from a branch push needs one of those starts instead.
+started by hand, by a tag push, or by a successful push run on the default branch of the app's own
+repository, and fails otherwise. Deploys follow the default branch, as the template already does, so
+an app that wants to deploy from another branch does it by hand or with a tag.
 
 The caller grants `id-token: write` and sets its own `concurrency`. The inputs are `config-file`
 (`deploy/nuwa.env`), `sha`, `version` (see [Releasing on request](#releasing-on-request)), `environment` (`production`), `environment-url`, `aws-role-arn`
