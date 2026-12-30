@@ -109,6 +109,13 @@ it_takes_over_a_timer_the_app_installed_itself() {
   AFTER_RELEASE_COMMAND=$own_installer release v1 ''
   [ "$(describe_contact_notice)" = "$own_units" ] || fail "going back lost the app's own timer"
   echo "   installed: the app's own timer, after going back"
+
+  echo "-- goes back to a nuwa that leaves the units folder in place, then moves again"
+  release v2 contact-notice
+  "$own_installer"
+  expect_release_to_fail v3 contact-notice-refused
+  [ "$(describe_contact_notice)" = "$own_units" ] || fail "nuwa's old copy came back, not the app's own timer"
+  echo "   installed: the app's own timer, as it was"
 }
 
 describe_contact_notice() {

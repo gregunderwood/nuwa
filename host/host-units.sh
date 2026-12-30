@@ -6,7 +6,7 @@
 incoming_units=$HOST_UNITS_DIRECTORY.incoming
 previous_units=$HOST_UNITS_DIRECTORY.previous
 outgoing_units=$HOST_UNITS_DIRECTORY.outgoing
-# Units that were on the host under the same names before nuwa installed any there, such as an app's own.
+# Units on the host under the same names that nuwa did not install, such as an app's own.
 replaced_units=$HOST_UNITS_DIRECTORY.replaced
 
 # The folder may hold other files, such as the script a service runs, but none of nuwa's own unit names.
@@ -82,7 +82,7 @@ keep_units_installed_another_way() {
   local unit installed_unit
   for unit in $(units_in "$incoming_units"); do
     installed_unit=$SYSTEMD_DIRECTORY/$APP_NAME-$unit
-    [ -e "$HOST_UNITS_DIRECTORY/$unit" ] || [ ! -e "$installed_unit" ] || cp -a "$installed_unit" "$replaced_units/$unit"
+    [ ! -e "$installed_unit" ] || cmp -s "$HOST_UNITS_DIRECTORY/$unit" "$installed_unit" || cp -a "$installed_unit" "$replaced_units/$unit"
   done
 }
 
