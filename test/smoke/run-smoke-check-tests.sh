@@ -9,6 +9,8 @@ export HOST_PUBLIC_IP=127.0.0.1
 scratch_dir=$(mktemp -d)
 site_log=$scratch_dir/site.log
 check_log=$scratch_dir/check.log
+curl_could_not_connect=7
+curl_got_part_of_the_answer=18
 
 main() {
   trap clean_up EXIT
@@ -16,7 +18,9 @@ main() {
   it_finds_a_header_that_comes_early
   it_finds_a_header_that_comes_last
   it_fails_when_no_header_matches
-  it_fails_when_the_site_does_not_answer
+  it_finds_the_expected_status
+  it_says_when_the_site_does_not_answer
+  it_says_when_an_answer_is_cut_off
   echo "All smoke check tests passed."
 }
 
@@ -35,16 +39,39 @@ it_fails_when_no_header_matches() {
   expect_in_check_log "$site_url has no header matching ^x-robots-tag:"
 }
 
-it_fails_when_the_site_does_not_answer() {
-  local unanswered_url=http://127.0.0.1:1/
-  ! check_header "$unanswered_url" '^cache-control:' || fail_with_log 'it passed without an answer'
-  expect_in_check_log "$unanswered_url did not answer"
+it_finds_the_expected_status() {
+  check_status 200 "$site_url" || fail_with_log 'it did not accept the status it expected'
+  ! check_status 404 "$site_url" || fail_with_log 'it accepted another status'
+  expect_in_check_log 'expected 404'
+}
+
+it_says_when_the_site_does_not_answer() {
+  expect_failed_request http://127.0.0.1:1/ "$curl_could_not_connect"
+}
+
+it_says_when_an_answer_is_cut_off() {
+  expect_failed_request "${site_url}cut-off" "$curl_got_part_of_the_answer"
+}
+
+expect_failed_request() {
+  local url=$1 curl_status=$2
+  ! check_header "$url" '^cache-control:' || fail_with_log 'expect_header passed without a whole answer'
+  expect_in_check_log "the request to $url failed (curl exit status $curl_status)"
+  ! check_status 200 "$url" || fail_with_log 'expect_status passed without a whole answer'
+  expect_in_check_log "the request to $url failed (curl exit status $curl_status)"
+}
+
+check_header() {
+  run_helper expect_header "$@"
+}
+
+check_status() {
+  run_helper expect_status "$@"
 }
 
 # A smoke check runs with pipefail, so the helper runs in a shell of its own that has it too.
-check_header() {
-  bash -euo pipefail -c '. "$1"; expect_header "$2" "$3"' smoke-check \
-    "$nuwa_root/host/smoke-check-helpers.sh" "$1" "$2" >"$check_log" 2>&1
+run_helper() {
+  bash -euo pipefail -c '. "$1"; shift; "$@"' smoke-check "$nuwa_root/host/smoke-check-helpers.sh" "$@" >"$check_log" 2>&1
 }
 
 expect_in_check_log() {
