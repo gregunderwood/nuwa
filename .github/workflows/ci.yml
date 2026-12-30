@@ -55,9 +55,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: npm run test:host
 
+  # Never on a developer's computer: the container boots systemd, so the script refuses to run anywhere else.
+  systemd:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: test/release/run-systemd-tests.sh
+
   gate:
     if: always()
-    needs: [check, host-scripts, wayfinder-compatibility]
+    needs: [check, host-scripts, systemd, wayfinder-compatibility]
     runs-on: ubuntu-latest
     steps:
       - name: Fail unless every gated job succeeded

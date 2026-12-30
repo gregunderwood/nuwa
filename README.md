@@ -167,7 +167,9 @@ environment wins over the file, which is how CI points a script at a scratch dir
 | `BACKUP_SCHEDULE`                                                     | `*-*-* 10:30:00 UTC`                                     | The `OnCalendar` of `<app>-backup.timer`                                                |
 | `HEALTHY_TIMEOUT_SECONDS`                                             | `180`                                                    | How long a release may take to become healthy                                           |
 | `AFTER_RELEASE_COMMAND`                                               | `caddy reload`                                           | Run after a healthy release; a reload keeps the old Caddyfile if the new one is invalid |
-| `HOST_CONFIG_DIRECTORY`, `SYSTEMD_DIRECTORY`                          | `/etc/<app>`, `/etc/systemd/system`                      | Where the host keeps `backup.env` and the rendered backup units                         |
+| `HOST_CONFIG_DIRECTORY`, `SYSTEMD_DIRECTORY`                          | `/etc/<app>`, `/etc/systemd/system`                      | Where the host keeps `backup.env` and the rendered units                                |
+| `HOST_UNITS`                                                          | none                                                     | A folder of the app's own systemd units; see [below](#an-apps-own-host-units)           |
+| `HOST_UNITS_DIRECTORY`                                                | `<app directory>/host-units`                             | Where the running release's copy of that folder is kept on the host                     |
 | `RELEASE_ON`                                                          | `push`                                                   | `push` releases every build; `request` builds versions the app releases when it asks    |
 | `RELEASE_REQUEST_DIRECTORY`, `RELEASE_STATUS_DIRECTORY`               | `<data>/release-request`, `<data>/release-status`        | Where the app writes a request and reads its status; see [below](#releasing-on-request) |
 | `RELEASE_REQUESTER_UID`                                               | `1000`                                                   | The user the app's container runs as, and the only one who may write a request          |
@@ -295,6 +297,62 @@ sudo sh -c 'cd /var/lib/<app>/release-request && echo v1.0.0 >version.next && mv
   those parameters and no others.
 - **Smoke checks** are the app's own script, and **after-release steps** are
   `AFTER_RELEASE_COMMAND`.
+- **A timer on the host** is a [host unit](#an-apps-own-host-units).
+
+## An app's own host units
+
+An app that needs a job on the host, such as a timer that announces new messages, keeps it in its
+repository and names the folder in `deploy/nuwa.env`:
+
+```bash
+HOST_UNITS=deploy/units
+```
+
+The folder holds systemd `.service` and `.timer` files, and beside them anything they run, such as a
+script. It ships with every deploy, so it does not belong in `RELEASE_FILES`. Once a release is
+healthy, nuwa copies the folder to `HOST_UNITS_DIRECTORY`, installs each unit as
+`<app>-<file name>`, and enables and starts the timers. The after-release command runs after that. A
+timer needs an `[Install]` section to start again after a reboot.
+
+A service runs as root unless it sets `User=`, so give it one if it does not need root.
+
+A unit writes any `nuwa.env` setting as `@KEY@`, and runs its script from the installed copy:
+
+```ini
+[Service]
+Type=oneshot
+Environment=ALERTS_TOPIC_ARN=@ALERTS_TOPIC_ARN@ AWS_REGION=@AWS_REGION@
+WorkingDirectory=@APP_DIRECTORY@
+ExecStart=@HOST_UNITS_DIRECTORY@/announce.sh
+```
+
+- **The units always belong to the release that is serving.** A release that fails leaves the
+  previous units and their scripts as they were. If systemd refuses a new unit, or the after-release
+  command fails, the previous ones go back and the deploy fails: with `RELEASE_ON=push` the new
+  release keeps serving, and on request the previous version is released again.
+- **A release without a unit removes it**, and only units installed this way are ever removed. The
+  release must carry a nuwa that knows `HOST_UNITS`. Going back to one from before that leaves the
+  units in place, so remove them by hand with `systemctl disable --now <app>-<file name>`.
+- **A timer the app installed itself can move here** under the same name. nuwa takes it over, and puts
+  the app's own back if the new one is refused.
+- **nuwa's own names are taken**, with any suffix: `backup`, `backup-failed` and `release-request`.
+  A folder that uses one, or has no unit in it, is refused before anything is released.
+
+### Telling when a release is running
+
+A release holds a lock on `<data directory>/release.lock` from before it touches the containers until it
+ends, whether a push or a request started it. A job that talks to the app's containers can wait for
+its next run while one is going on:
+
+```bash
+is_release_running() {
+  ! flock --nonblock --shared /var/lib/<app>/release.lock true
+}
+```
+
+The kernel lets the lock go when the release's processes end, so one that was cut off leaves nothing
+behind. The file itself is always there and says nothing. Staging a version also takes the lock, for
+a moment, and a push takes it before it replaces any file of the release that is running.
 
 ## The GitHub OIDC provider
 
@@ -397,9 +455,13 @@ npm run typecheck && npm run lint && npm run lint:shell
 npm test                        # the constructs, with cdk-nag
 npm run synth                   # the example app; needs no AWS access
 scripts/check-version.sh        # package.json, the lock file and every pin name one version
-npm run test:host               # release, rollback and restore against a toy app on Docker
+npm run test:host               # release, rollback, restore and host units against a toy app on Docker
 npm run compare-with-wayfinder  # needs a wayfinder checkout at ../wayfinder
 ```
+
+`test/release/run-systemd-tests.sh` installs host units on a real systemd. It runs only in CI and
+refuses to start anywhere else, because booting systemd in a container can end the login session of
+the computer it runs on.
 
 **Construct IDs are resource identities.** Renaming one, or nesting a resource inside a new
 construct, replaces it in every app built on nuwa. The wayfinder comparison catches that in CI.

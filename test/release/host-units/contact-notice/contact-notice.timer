@@ -1,0 +1,8 @@
+[Unit]
+Description=Announce new messages to @APP_NAME@
+
+[Timer]
+OnCalendar=*-*-* 02:00:00
+
+[Install]
+WantedBy=timers.target

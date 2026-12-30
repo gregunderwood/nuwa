@@ -21,9 +21,9 @@
     "prepare": "npm run build",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "eslint . && prettier --check .",
-    "lint:shell": "shellcheck -x host/*.sh scripts/*.sh test/*/*.sh test/*/fake-aws/aws test/release/fake-host/* test/release/migrate.sh templates/deploy/*.sh",
+    "lint:shell": "shellcheck -x host/*.sh scripts/*.sh test/*/*.sh test/*/fake-aws/aws test/release/fake-host/* test/release/fake-docker/docker test/release/systemd/*.sh test/release/host-units/*/*.sh test/release/migrate.sh templates/deploy/*.sh",
     "test": "vitest run",
-    "test:host": "test/release/run-release-tests.sh && test/release/run-release-request-tests.sh && test/deploy/run-deploy-test.sh && test/smoke/run-smoke-check-tests.sh",
+    "test:host": "test/release/run-release-tests.sh && test/release/run-release-request-tests.sh && test/release/run-host-units-tests.sh && test/deploy/run-deploy-test.sh && test/smoke/run-smoke-check-tests.sh",
     "synth": "cd example && cdk synth --strict --quiet --no-lookups",
     "compare-with-wayfinder": "scripts/compare-with-wayfinder.sh"
   },

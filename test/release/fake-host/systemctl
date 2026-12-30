@@ -1,3 +1,6 @@
 #!/usr/bin/env bash
-# Records what would be enabled instead of touching the machine's systemd.
+# Records what would be enabled instead of touching the machine's systemd. Like the real one, it refuses to start or
+# stop a timer whose schedule it cannot read.
 echo "$*" >>"$FAKE_SYSTEMCTL_LOG"
+unit_file=${SYSTEMD_DIRECTORY:-/nowhere}/${*: -1}
+[ ! -f "$unit_file" ] || ! grep -qx 'OnCalendar=no such time' "$unit_file"

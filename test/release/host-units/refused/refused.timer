@@ -1,0 +1,8 @@
+[Unit]
+Description=Greet from @APP_NAME@ every night
+
+[Timer]
+OnCalendar=no such time
+
+[Install]
+WantedBy=timers.target

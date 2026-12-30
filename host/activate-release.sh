@@ -6,16 +6,22 @@ host_directory=$(dirname "$(readlink -f "$0")")
 # shellcheck source=host/nuwa-config.sh
 . "$host_directory/nuwa-config.sh"
 load_nuwa_config
+# shellcheck source=host/host-units.sh
+. "$host_directory/host-units.sh"
 image_tag=${1:?image tag}
 registry=${2:?registry}
 mapfile -t services < <(image_services)
 previous_env=.env.previous
+# Beside the nuwa.env that names them, so each version is released with its own.
+app_units=$(dirname "$(readlink -f "${NUWA_CONFIG:-$host_directory/nuwa.env}")")/app-units
 declare -A secret_values
 
 main() {
   # Postgres must never quietly write to the root disk.
   mountpoint -q "$DATA_DIRECTORY" || { echo "the data volume is not mounted at $DATA_DIRECTORY"; exit 1; }
+  take_release_lock
   cd "$APP_DIRECTORY"
+  assert_host_units_are_valid "$app_units"
   local previous_tag previous_images=()
   previous_tag=$(sed -n 's/^IMAGE_TAG=//p' .env 2>/dev/null || true)
   read_secrets
@@ -39,9 +45,38 @@ main() {
     exit 1
   fi
   rm -f "$previous_env"
-  run_after_release_command
+  install_host_units "$app_units"
+  # Last, so a unit an earlier version still installs for itself here is not then removed as one of nuwa's.
+  if ! run_after_release_command; then
+    put_back_host_units
+    echo "The after-release command failed."
+    exit 1
+  fi
+  forget_previous_host_units
   docker image prune -af >/dev/null
   docker compose ps --format '{{.Service}}: {{.Status}}'
+}
+
+# Held until this process ends, however it ends. Whatever started this may hold the lock already, as the request
+# handler does; its descriptor is then open here too, and locking that one again succeeds at once.
+take_release_lock() {
+  local lock_file=$DATA_DIRECTORY/release.lock release_lock
+  release_lock=$(find_open_descriptor "$lock_file")
+  [ -n "$release_lock" ] || exec {release_lock}>"$lock_file"
+  if ! flock --nonblock "$release_lock"; then
+    echo "Another release is running; waiting for it to end."
+    flock "$release_lock"
+  fi
+}
+
+find_open_descriptor() {
+  local descriptor
+  for descriptor in /proc/self/fd/*; do
+    if [ "$descriptor" -ef "$1" ]; then
+      basename "$descriptor"
+      return
+    fi
+  done
 }
 
 # SECRETS pairs each variable with its parameter: "DATABASE_PASSWORD=database-password".
