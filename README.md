@@ -152,15 +152,26 @@ cdk-nag AwsSolutions checks. `NuwaFoundationStack`, `NuwaHostStack`, `NuwaUptime
 The host's role can read the app's secrets, write its backups and publish alerts. Everything that
 needs it runs on the host itself: the boot script, image pulls, releases, backups and alerts. So the
 metadata service, which hands the role's credentials out, answers one network hop away, and a
-container on Docker's network is two. Set `canContainersReadHostRole: true` only for an app with a
-container that calls AWS as the host.
+container on Docker's network is two. A container with `network_mode: host` is not limited: it shares
+the host's network, whatever this option says. Set `canContainersReadHostRole: true` only for an app
+with a container that calls AWS as the host.
 
 > [!IMPORTANT]
 > Moving an app to a nuwa version with this default **replaces its host**, as any change to the
 > launch template does. The data volume and the Elastic IP are kept, but the site is down until the
-> new host is up and a deploy has run. To move to that version without replacing the host, set
-> `canContainersReadHostRole: true` first: the template then stays exactly as it was. Remove it when
-> a host replacement suits.
+> new host is up and a deploy has run. With `RELEASE_ON=request`, the new host has no version on it
+> and no app to ask for one, so run the Deploy workflow for a version, then write that version to
+> `<data directory>/release-request/version` on the host yourself.
+
+To move to that version without replacing the host:
+
+1. **In one change**, move the nuwa pin and set `canContainersReadHostRole: true`. The version before
+   does not know the option, so it cannot be set any earlier.
+2. **Run `cdk diff`** and check that it shows no change to the host's launch template or instance.
+   Without the option, the next `cdk deploy` after the pin moves replaces the host.
+3. **Run `cdk deploy`.**
+
+When a replacement suits, remove the option, read `cdk diff` again and deploy.
 
 ### `nuwa.env`
 
