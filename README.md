@@ -304,9 +304,11 @@ HOST_UNITS=deploy/units
 
 The folder holds systemd `.service` and `.timer` files, and beside them anything they run, such as a
 script. It ships with every deploy, so it does not belong in `RELEASE_FILES`. Once a release is
-healthy and its after-release command has run, nuwa copies the folder to `HOST_UNITS_DIRECTORY`,
-installs each unit as `<app>-<file name>`, and enables and starts the timers. A timer needs an
-`[Install]` section to start again after a reboot.
+healthy, nuwa copies the folder to `HOST_UNITS_DIRECTORY`, installs each unit as
+`<app>-<file name>`, and enables and starts the timers. The after-release command runs after that. A
+timer needs an `[Install]` section to start again after a reboot.
+
+A service runs as root unless it sets `User=`, so give it one if it does not need root.
 
 A unit writes any `nuwa.env` setting as `@KEY@`, and runs its script from the installed copy:
 
@@ -319,14 +321,16 @@ ExecStart=@HOST_UNITS_DIRECTORY@/announce.sh
 ```
 
 - **The units always belong to the release that is serving.** A release that fails leaves the
-  previous units and their scripts as they were. If systemd refuses a new unit, the previous ones go
-  back and the deploy fails: with `RELEASE_ON=push` the new release keeps serving, and on request
-  the previous version is released again.
+  previous units and their scripts as they were. If systemd refuses a new unit, or the after-release
+  command fails, the previous ones go back and the deploy fails: with `RELEASE_ON=push` the new
+  release keeps serving, and on request the previous version is released again.
 - **A release without a unit removes it**, and only units installed this way are ever removed. The
   release must carry a nuwa that knows `HOST_UNITS`. Going back to one from before that leaves the
   units in place, so remove them by hand with `systemctl disable --now <app>-<file name>`.
-- **nuwa's own names are taken:** `backup`, `backup-failed` and `release-request`. A folder that
-  uses one, or has no unit in it, is refused before anything is released.
+- **A timer the app installed itself can move here** under the same name. nuwa takes it over, and puts
+  the app's own back if the new one is refused.
+- **nuwa's own names are taken**, with any suffix: `backup`, `backup-failed` and `release-request`.
+  A folder that uses one, or has no unit in it, is refused before anything is released.
 
 ### Telling when a release is running
 
@@ -342,7 +346,7 @@ is_release_running() {
 
 The kernel lets the lock go when the release's processes end, so one that was cut off leaves nothing
 behind. The file itself is always there and says nothing. Staging a version also takes the lock, for
-a moment.
+a moment, and a push takes it before it replaces any file of the release that is running.
 
 ## The GitHub OIDC provider
 

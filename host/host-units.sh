@@ -3,46 +3,71 @@
 # Needs nuwa-config.sh loaded.
 : "${host_directory:?}"
 
+incoming_units=$HOST_UNITS_DIRECTORY.incoming
+previous_units=$HOST_UNITS_DIRECTORY.previous
+outgoing_units=$HOST_UNITS_DIRECTORY.outgoing
+# Units that were on the host under the same names before nuwa installed any there, such as an app's own.
+replaced_units=$HOST_UNITS_DIRECTORY.replaced
+
 # The folder may hold other files, such as the script a service runs, but none of nuwa's own unit names.
 assert_host_units_are_valid() {
   local folder=$1 unit
   [ -n "$HOST_UNITS" ] || return 0
   [ -n "$(units_in "$folder")" ] || { echo "HOST_UNITS names $HOST_UNITS, which has no .service or .timer file." >&2; return 1; }
   for unit in $(units_in "$folder"); do
-    if [ -e "$host_directory/systemd/$unit" ] || [ -e "$host_directory/release-request/$unit" ]; then
+    if is_named_like_nuwas_own "$unit"; then
       echo "$HOST_UNITS/$unit has the name of a unit nuwa installs itself; rename it." >&2
       return 1
     fi
   done
 }
 
-# Changes the units only once all the new ones are ready, and puts the previous ones back if systemd refuses any.
-install_host_units() {
-  local folder=$1 incoming=$HOST_UNITS_DIRECTORY.incoming previous=$HOST_UNITS_DIRECTORY.previous
-  finish_interrupted_swap "$previous"
-  [ -n "$HOST_UNITS" ] || [ -d "$HOST_UNITS_DIRECTORY" ] || return 0
-  rm -rf "$incoming" "$previous"
-  mkdir -p "$HOST_UNITS_DIRECTORY" "$incoming"
-  cp -a "$HOST_UNITS_DIRECTORY" "$previous"
-  [ -z "$HOST_UNITS" ] || copy_and_render_units "$folder" "$incoming"
-  if ! replace_host_units_with "$incoming"; then
-    put_back_host_units "$previous"
-    return 1
-  fi
-  rm -rf "$previous"
-  [ -n "$HOST_UNITS" ] || rm -rf "$HOST_UNITS_DIRECTORY"
+# A timer starts the service of its own name, so the names count without their suffix.
+is_named_like_nuwas_own() {
+  local own_unit own_name
+  for own_unit in "$host_directory"/systemd/* "$host_directory"/release-request/*; do
+    own_name=$(basename "$own_unit")
+    [ "${own_name%.*}" != "${1%.*}" ] || return 0
+  done
+  return 1
 }
 
-finish_interrupted_swap() {
-  [ -d "$HOST_UNITS_DIRECTORY" ] || [ ! -d "$1" ] || mv "$1" "$HOST_UNITS_DIRECTORY"
+# Changes the units only once all the new ones are ready, and puts the previous ones back if systemd refuses any.
+# The caller then keeps the change with forget_previous_host_units, or undoes it with put_back_host_units.
+install_host_units() {
+  local folder=$1
+  finish_interrupted_swap
+  rm -rf "$incoming_units" "$previous_units" "$outgoing_units" "$replaced_units"
+  [ -n "$HOST_UNITS" ] || [ -d "$HOST_UNITS_DIRECTORY" ] || return 0
+  mkdir -p "$HOST_UNITS_DIRECTORY" "$incoming_units" "$replaced_units"
+  [ -z "$HOST_UNITS" ] || copy_and_render_units "$folder" "$incoming_units"
+  keep_units_installed_another_way
+  cp -a "$HOST_UNITS_DIRECTORY" "$previous_units"
+  if ! replace_host_units_with "$incoming_units"; then
+    put_back_host_units
+    echo "The new host units could not be installed."
+    return 1
+  fi
 }
 
 put_back_host_units() {
-  if replace_host_units_with "$1"; then
-    echo "The new host units could not be installed, so the previous ones are back."
+  [ -d "$previous_units" ] || return 0
+  if replace_host_units_with "$previous_units" && install_units_from "$replaced_units"; then
+    echo "The previous host units are back."
+    forget_previous_host_units
   else
-    echo "ROLLBACK INCOMPLETE: neither the new host units nor the previous ones could be installed."
+    echo "ROLLBACK INCOMPLETE: the previous host units could not be put back."
   fi
+}
+
+forget_previous_host_units() {
+  rm -rf "$previous_units" "$replaced_units"
+  # An empty folder records nothing.
+  [ -n "$(units_in "$HOST_UNITS_DIRECTORY")" ] || rm -rf "$HOST_UNITS_DIRECTORY"
+}
+
+finish_interrupted_swap() {
+  [ -d "$HOST_UNITS_DIRECTORY" ] || [ ! -d "$previous_units" ] || mv "$previous_units" "$HOST_UNITS_DIRECTORY"
 }
 
 copy_and_render_units() {
@@ -53,6 +78,14 @@ copy_and_render_units() {
   done
 }
 
+keep_units_installed_another_way() {
+  local unit installed_unit
+  for unit in $(units_in "$incoming_units"); do
+    installed_unit=$SYSTEMD_DIRECTORY/$APP_NAME-$unit
+    [ -e "$HOST_UNITS_DIRECTORY/$unit" ] || [ ! -e "$installed_unit" ] || cp -a "$installed_unit" "$replaced_units/$unit"
+  done
+}
+
 # HOST_UNITS_DIRECTORY names every unit installed at each step, so the next release finishes one that was cut off.
 # Bash ignores `set -e` in a function called as a condition, so each step says what its failure does.
 replace_host_units_with() {
@@ -60,19 +93,26 @@ replace_host_units_with() {
   for unit in $(units_in "$HOST_UNITS_DIRECTORY"); do
     [ -e "$folder/$unit" ] || [ ! -e "$SYSTEMD_DIRECTORY/$APP_NAME-$unit" ] || remove_host_unit "$unit" || return 1
   done
-  rm -rf "$HOST_UNITS_DIRECTORY" && mv "$folder" "$HOST_UNITS_DIRECTORY" || return 1
-  for unit in $(units_in "$HOST_UNITS_DIRECTORY"); do
-    install_unit_file "$unit" || return 1
+  mv "$HOST_UNITS_DIRECTORY" "$outgoing_units" && mv "$folder" "$HOST_UNITS_DIRECTORY" || return 1
+  rm -rf "$outgoing_units"
+  install_units_from "$HOST_UNITS_DIRECTORY"
+}
+
+install_units_from() {
+  local folder=$1 unit
+  for unit in $(units_in "$folder"); do
+    install_unit_file "$folder/$unit" || return 1
   done
   systemctl daemon-reload || return 1
-  for unit in $(units_in "$HOST_UNITS_DIRECTORY" timer); do
+  for unit in $(units_in "$folder" timer); do
     systemctl enable --now "$APP_NAME-$unit" || return 1
   done
 }
 
 install_unit_file() {
-  local installed_unit=$SYSTEMD_DIRECTORY/$APP_NAME-$1
-  cp "$HOST_UNITS_DIRECTORY/$1" "$installed_unit.new" && mv -f "$installed_unit.new" "$installed_unit"
+  local installed_unit
+  installed_unit=$SYSTEMD_DIRECTORY/$APP_NAME-$(basename "$1")
+  cp "$1" "$installed_unit.new" && mv -f "$installed_unit.new" "$installed_unit"
 }
 
 # systemd cannot stop a unit it refused to load, which is only a failure if that unit is running.

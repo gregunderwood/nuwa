@@ -15,6 +15,8 @@ export HOST_CONFIG_DIRECTORY=$scratch_dir/etc
 export AFTER_RELEASE_COMMAND=true
 export FAKE_DOCKER_LOG=$scratch_dir/docker.log
 export FAKE_SYSTEMCTL_LOG=$scratch_dir/systemctl.log
+export FAKE_RESUME_FILE=$scratch_dir/resume
+export FAKE_AWS_DIR=$scratch_dir/fake-aws
 export FAKE_ECR_IMAGES=$scratch_dir/ecr-images
 export PATH=$test_dir/fake-docker:$test_dir/fake-host:$test_dir/fake-aws:$PATH
 release_lock=$DATA_DIRECTORY/release.lock
@@ -24,8 +26,11 @@ nuwa_own_unit=$SYSTEMD_DIRECTORY/release-backup.timer
 other_app_unit=$SYSTEMD_DIRECTORY/other-greeting.timer
 all_cases=(
   installs-units-with-a-healthy-release leaves-units-alone-when-a-release-fails
-  puts-the-previous-units-back-when-systemd-refuses-the-new-ones removes-units-a-release-does-not-have
+  puts-the-previous-units-back-when-systemd-refuses-the-new-ones
+  puts-the-previous-units-back-when-the-after-release-command-fails
+  takes-over-a-timer-the-app-installed-itself removes-units-a-release-does-not-have
   finishes-a-unit-change-that-was-cut-off refuses-units-it-cannot-install
+  keeps-a-running-release-to-its-own-files releases-under-a-lock-its-caller-holds
   tells-when-a-release-is-running follows-the-version-released-on-request
   boots-systemd-nowhere-but-on-github-actions
 )
@@ -61,7 +66,6 @@ it_leaves_units_alone_when_a_release_fails() {
   FAKE_UNREACHABLE_TAG=v2 expect_release_to_fail v2 second
   FAKE_UNHEALTHY_TAG=v2 expect_release_to_fail v2 second
   FAKE_UNHEALTHY_TAG=v2 expect_release_to_fail v2 ''
-  AFTER_RELEASE_COMMAND=false expect_release_to_fail v2 second
 
   [ "$(describe_installed_units)" = "$units_before" ] || fail 'a failed release changed the installed units'
   [ ! -s "$FAKE_SYSTEMCTL_LOG" ] || fail 'a failed release touched systemd'
@@ -72,9 +76,43 @@ it_puts_the_previous_units_back_when_systemd_refuses_the_new_ones() {
   release v1 first
   local units_before
   units_before=$(describe_installed_units)
-  FAKE_REFUSED_UNIT=release-refused.timer expect_release_to_fail v2 refused
+  expect_release_to_fail v2 refused
   [ "$(describe_installed_units)" = "$units_before" ] || fail 'the previous units are not back as they were'
   expect_installed first 'Hello from the first release.' '*-*-* 01:00:00'
+}
+
+it_puts_the_previous_units_back_when_the_after_release_command_fails() {
+  release v1 first
+  local units_before
+  units_before=$(describe_installed_units)
+  AFTER_RELEASE_COMMAND=false expect_release_to_fail v2 second
+  [ "$(describe_installed_units)" = "$units_before" ] || fail 'the previous units are not back as they were'
+}
+
+it_takes_over_a_timer_the_app_installed_itself() {
+  local own_installer=$test_dir/install-own-contact-notice.sh own_units
+  AFTER_RELEASE_COMMAND=$own_installer release v1 ''
+  own_units=$(describe_contact_notice)
+  : >"$FAKE_SYSTEMCTL_LOG"
+
+  expect_release_to_fail v2 contact-notice-refused
+  [ "$(describe_contact_notice)" = "$own_units" ] || fail "the app's own timer is not back as it was"
+  [ "$(tail -n 1 "$FAKE_SYSTEMCTL_LOG")" = 'enable --now release-contact-notice.timer' ] ||
+    fail "the app's own timer was not started again"
+  [ ! -e "$APP_DIRECTORY/host-units" ] || fail 'the units folder is still on the host'
+  echo "   installed: the app's own timer, as it was"
+
+  release v2 contact-notice
+  expect_line "$SYSTEMD_DIRECTORY/release-contact-notice.timer" 'OnCalendar=*-*-* 02:00:00'
+  echo "   installed: the timer from HOST_UNITS"
+
+  AFTER_RELEASE_COMMAND=$own_installer release v1 ''
+  [ "$(describe_contact_notice)" = "$own_units" ] || fail "going back lost the app's own timer"
+  echo "   installed: the app's own timer, after going back"
+}
+
+describe_contact_notice() {
+  (cd "$SYSTEMD_DIRECTORY" && sha256sum release-contact-notice.service release-contact-notice.timer)
 }
 
 it_removes_units_a_release_does_not_have() {
@@ -102,10 +140,79 @@ it_refuses_units_it_cannot_install() {
   write_host_directory "$APP_DIRECTORY/host" second
   mv "$APP_DIRECTORY/host/app-units/greeting.timer" "$APP_DIRECTORY/host/app-units/backup.timer"
   expect_refusal "deploy/units/backup.timer has the name of a unit nuwa installs itself; rename it."
+  mv "$APP_DIRECTORY/host/app-units/backup.timer" "$APP_DIRECTORY/host/app-units/release-request.timer"
+  expect_refusal "deploy/units/release-request.timer has the name of a unit nuwa installs itself; rename it."
   rm "$APP_DIRECTORY"/host/app-units/*.{timer,service}
   expect_refusal "HOST_UNITS names deploy/units, which has no .service or .timer file."
   [ ! -s "$FAKE_DOCKER_LOG" ] || fail 'the release began before its units were checked'
   expect_installed first 'Hello from the first release.' '*-*-* 01:00:00'
+}
+
+# v3 is pushed while v2 is being released, and then fails: v2 must be left serving with v2's units.
+it_keeps_a_running_release_to_its_own_files() {
+  release v1 first
+  write_push_script v2 second
+  write_push_script v3 first
+
+  echo "-- pushes v2, which takes a while, then v3, which never becomes healthy"
+  FAKE_SLOW_TAG=v2 bash "$scratch_dir/push-v2.sh" >"$scratch_dir/push-v2.log" 2>&1 &
+  local push_of_v2=$!
+  wait_for_a_release_to_run
+  FAKE_UNHEALTHY_TAG=v3 bash "$scratch_dir/push-v3.sh" >"$scratch_dir/push-v3.log" 2>&1 &
+  local push_of_v3=$!
+  wait_for_output "$scratch_dir/push-v3.log" 'Another release is running; waiting for it to end.'
+  touch "$FAKE_RESUME_FILE"
+
+  wait "$push_of_v2" || { cat "$scratch_dir/push-v2.log"; fail 'v2 was not released'; }
+  ! wait "$push_of_v3" || fail 'v3 was released'
+  expect_line "$APP_DIRECTORY/.env" 'IMAGE_TAG=v2'
+  expect_installed second 'Hello from the second release.' '*-*-* 05:00:00'
+}
+
+# The script deploy-to-host.sh sends to the host.
+write_push_script() {
+  local tag=$1 units=$2 checkout=$scratch_dir/checkout-$1
+  mkdir -p "$checkout/deploy" "$FAKE_AWS_DIR"
+  touch "$checkout/docker-compose.yml"
+  write_host_directory "$checkout/host" "$units"
+  mv "$checkout/host/nuwa.env" "$checkout/deploy/nuwa.env"
+  mv "$checkout/host/app-units" "$checkout/deploy/units"
+  (cd "$checkout" && PATH=$nuwa_root/test/deploy/fake-aws:$PATH NUWA_CONFIG=deploy/nuwa.env REGISTRY=$registry IMAGE_TAG=$tag \
+    "$nuwa_root/host/deploy-to-host.sh" >/dev/null)
+  jq -r '.commands[0]' "$FAKE_AWS_DIR/parameters.json" >"$scratch_dir/push-$tag.sh"
+}
+
+# A handler from an earlier nuwa holds the lock without saying so, and may call this activate-release.sh.
+it_releases_under_a_lock_its_caller_holds() {
+  write_host_directory "$APP_DIRECTORY/host" first
+  # shellcheck disable=SC2016 # The inner shell expands these.
+  timeout 20 bash -c 'exec {release_lock}>"$1"; flock "$release_lock"; "$2" v1 "$3"' \
+    caller "$release_lock" "$APP_DIRECTORY/host/activate-release.sh" "$registry" >/dev/null 2>&1 ||
+    fail 'the release waited for the lock its own caller holds'
+  expect_installed first 'Hello from the first release.' '*-*-* 01:00:00'
+
+  echo "-- releases v2 while something else holds the lock"
+  write_host_directory "$APP_DIRECTORY/host" second
+  : >"$FAKE_DOCKER_LOG"
+  local other_release release_of_v2
+  exec {other_release}>"$release_lock"
+  flock "$other_release"
+  "$APP_DIRECTORY/host/activate-release.sh" v2 "$registry" >"$scratch_dir/v2.log" 2>&1 {other_release}>&- &
+  release_of_v2=$!
+  wait_for_output "$scratch_dir/v2.log" 'Another release is running; waiting for it to end.'
+  [ ! -s "$FAKE_DOCKER_LOG" ] || fail 'two releases ran at once'
+  exec {other_release}>&-
+  wait "$release_of_v2" || fail 'v2 was not released once the lock was free'
+  expect_installed second 'Hello from the second release.' '*-*-* 05:00:00'
+}
+
+wait_for_output() {
+  local attempt
+  for attempt in $(seq 1 50); do
+    ! grep -qF "$2" "$1" || return 0
+    sleep 0.1
+  done
+  echo "   (after $attempt attempts, no line: $2)"
 }
 
 it_tells_when_a_release_is_running() {
@@ -132,10 +239,13 @@ it_follows_the_version_released_on_request() {
   stage v1.0.0 first
   stage v1.1.0 second
   stage v1.2.0 ''
+  stage v1.3.0 refused
 
   request v1.0.0 released
   expect_installed first 'Hello from the first release.' '*-*-* 01:00:00'
   FAKE_UNHEALTHY_TAG=v1.1.0 request v1.1.0 rolled-back
+  expect_installed first 'Hello from the first release.' '*-*-* 01:00:00'
+  request v1.3.0 rolled-back
   expect_installed first 'Hello from the first release.' '*-*-* 01:00:00'
   request v1.1.0 released
   expect_installed second 'Hello from the second release.' '*-*-* 05:00:00'

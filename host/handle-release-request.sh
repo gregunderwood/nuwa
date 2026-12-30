@@ -21,9 +21,8 @@ unfinished_release=()
 trap 'report_unfinished_release; rm -rf "$activation_log" "$taken_request"' EXIT
 
 main() {
-  exec {RELEASE_LOCK_DESCRIPTOR}>"$DATA_DIRECTORY/release.lock"
-  flock "$RELEASE_LOCK_DESCRIPTOR"
-  export RELEASE_LOCK_DESCRIPTOR
+  exec {release_lock}>"$DATA_DIRECTORY/release.lock"
+  flock "$release_lock"
   cd "$APP_DIRECTORY"
   while has_request; do
     handle_request

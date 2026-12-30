@@ -63,10 +63,15 @@ build_release_bundle() {
   rm -rf "$staging_dir"
 }
 
+# Unpacks under the release lock, so a release still running keeps its own scripts and units. activate-release.sh
+# inherits the descriptor.
 release_script() {
   local release_bundle=$1
   cat <<SCRIPT
 set -euo pipefail
+mountpoint -q '$DATA_DIRECTORY' || { echo 'the data volume is not mounted at $DATA_DIRECTORY'; exit 1; }
+exec 9>'$DATA_DIRECTORY/release.lock'
+flock --nonblock 9 || { echo 'Another release is running; waiting for it to end.'; flock 9; }
 mkdir -p '$APP_DIRECTORY' && cd '$APP_DIRECTORY'
 rm -rf host
 echo '$release_bundle' | base64 -d | tar xzf -

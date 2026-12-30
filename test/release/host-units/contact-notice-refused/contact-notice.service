@@ -1,0 +1,8 @@
+[Unit]
+Description=Announce new messages to @APP_NAME@
+
+[Service]
+Type=oneshot
+Environment=ALERTS_TOPIC_ARN=@ALERTS_TOPIC_ARN@
+WorkingDirectory=@APP_DIRECTORY@
+ExecStart=@HOST_UNITS_DIRECTORY@/announce.sh

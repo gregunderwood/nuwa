@@ -37,15 +37,23 @@ main() {
   expect_no_app_units
   expect_unknown_to_systemd release-greeting.timer
   expect_unknown_to_systemd release-greeting.service
+
+  AFTER_RELEASE_COMMAND=$test_dir/install-own-contact-notice.sh release v1 ''
+  expect_release_to_fail v2 contact-notice-refused
+  expect_scheduled_at 03:00:00 release-contact-notice.timer
+  release v2 contact-notice
+  expect_scheduled_at 02:00:00 release-contact-notice.timer
+  AFTER_RELEASE_COMMAND=$test_dir/install-own-contact-notice.sh release v1 ''
+  expect_scheduled_at 03:00:00 release-contact-notice.timer
   echo "All systemd tests passed."
 }
 
 expect_scheduled_at() {
-  local next_run
-  systemctl is-enabled --quiet release-greeting.timer || fail 'the timer would not start at boot'
-  systemctl is-active --quiet release-greeting.timer || fail 'the timer is not running'
-  next_run=$(systemctl show release-greeting.timer --property NextElapseUSecRealtime --value)
-  echo "   systemd: release-greeting.timer next runs $next_run"
+  local next_run timer=${2:-release-greeting.timer}
+  systemctl is-enabled --quiet "$timer" || fail 'the timer would not start at boot'
+  systemctl is-active --quiet "$timer" || fail 'the timer is not running'
+  next_run=$(systemctl show "$timer" --property NextElapseUSecRealtime --value)
+  echo "   systemd: $timer next runs $next_run"
   [[ $next_run == *" $1 "* ]] || fail "it should run at $1"
 }
 

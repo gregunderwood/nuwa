@@ -45,16 +45,38 @@ main() {
     exit 1
   fi
   rm -f "$previous_env"
-  run_after_release_command
   install_host_units "$app_units"
+  # Last, so a unit an earlier version still installs for itself here is not then removed as one of nuwa's.
+  if ! run_after_release_command; then
+    put_back_host_units
+    echo "The after-release command failed."
+    exit 1
+  fi
+  forget_previous_host_units
   docker image prune -af >/dev/null
   docker compose ps --format '{{.Service}}: {{.Status}}'
 }
 
-# Held until this process ends, however it ends. The request handler passes the descriptor of the lock it already holds.
+# Held until this process ends, however it ends. Whatever started this may hold the lock already, as the request
+# handler does; its descriptor is then open here too, and locking that one again succeeds at once.
 take_release_lock() {
-  [ -n "${RELEASE_LOCK_DESCRIPTOR:-}" ] || exec {RELEASE_LOCK_DESCRIPTOR}>"$DATA_DIRECTORY/release.lock"
-  flock "$RELEASE_LOCK_DESCRIPTOR"
+  local lock_file=$DATA_DIRECTORY/release.lock release_lock
+  release_lock=$(find_open_descriptor "$lock_file")
+  [ -n "$release_lock" ] || exec {release_lock}>"$lock_file"
+  if ! flock --nonblock "$release_lock"; then
+    echo "Another release is running; waiting for it to end."
+    flock "$release_lock"
+  fi
+}
+
+find_open_descriptor() {
+  local descriptor
+  for descriptor in /proc/self/fd/*; do
+    if [ "$descriptor" -ef "$1" ]; then
+      basename "$descriptor"
+      return
+    fi
+  done
 }
 
 # SECRETS pairs each variable with its parameter: "DATABASE_PASSWORD=database-password".
